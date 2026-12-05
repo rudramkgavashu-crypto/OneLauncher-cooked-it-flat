@@ -62,20 +62,32 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --release --bin oneclient_app 2>&1 | tee build.log
+          cargo build --release --bin oneclient_app 2>&1 \
+            | tee build.log \
+            | grep --line-buffered -E '^(warning|error)' || true
+          if [ -n "${PIPESTATUS[0]:-}" ] && [ "${PIPESTATUS[0]}" != 0 ]; then
+            exit 1
+          fi
 
-      # Logs are only downloadable by people signed in to github.com, so put the
-      # compiler's complaints in the run summary where anyone can read them.
-      - name: Show build errors in the run summary
+      # Workflow logs are only downloadable by people signed in to github.com.
+      # Put the compiler's complaints in the run summary (readable from the run
+      # page) and as annotations on the commit (readable over the API).
+      - name: Show build errors
         if: failure()
         shell: bash
         run: |
+          summary="$(grep -E '^(error|warning)' -A 12 build.log | head -300)"
           {
             echo '## Build errors'
             echo '```'
-            grep -E '^(error|warning)' -A 12 build.log | head -400 || tail -100 build.log
+            echo "${summary:-$(tail -100 build.log)}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          grep -E '^error' build.log | head -10 | while IFS= read -r line; do
+            line="${line//'%'/'%25'}"
+            line="${line//$'\r'/'%0D'}"
+            echo "::error::${line}"
+          done
 
       - name: Stage app-local VC++ runtime
         shell: bash
