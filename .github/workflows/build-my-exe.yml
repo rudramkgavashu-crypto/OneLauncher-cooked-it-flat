@@ -61,13 +61,10 @@ jobs:
       - name: Build release binary
         shell: bash
         run: |
+          # pipefail so a compile error fails the step; the tee is only there so
+          # the error can be reported below (workflow logs need a github.com login)
           set -o pipefail
-          cargo build --release --bin oneclient_app 2>&1 \
-            | tee "$RUNNER_TEMP/build.log" \
-            | grep --line-buffered -E '^(warning|error)' || true
-          if [ -n "${PIPESTATUS[0]:-}" ] && [ "${PIPESTATUS[0]}" != 0 ]; then
-            exit 1
-          fi
+          cargo build --release --bin oneclient_app 2>&1 | tee "$RUNNER_TEMP/build.log"
 
       # Workflow logs are only downloadable by people signed in to github.com.
       # Put the compiler's complaints in the run summary (readable from the run
