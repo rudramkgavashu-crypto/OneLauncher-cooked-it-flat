@@ -123,8 +123,12 @@ jobs:
             exit 0
           fi
           # Surface why bundling failed as annotations, which are readable
-          # without downloading the (signed-in only) workflow log.
-          tail -40 "$log" | while IFS= read -r line; do
+          # without downloading the (signed-in only) workflow log. Verbose
+          # output drowns in DEBUG lines, so only keep what reads like a cause.
+          { grep -iE 'error|failed|invalid|mismatch|hash' "$log" | grep -v 'DEBUG' | head -15
+            echo '--- tail ---'
+            tail -5 "$log"
+          } | while IFS= read -r line; do
             line="${line//'%'/'%25'}"
             line="${line//$'\r'/''}"
             echo "::error::${line}"
