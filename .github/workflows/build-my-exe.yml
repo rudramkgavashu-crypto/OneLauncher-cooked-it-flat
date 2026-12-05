@@ -60,7 +60,22 @@ jobs:
 
       - name: Build release binary
         shell: bash
-        run: cargo build --release --bin oneclient_app
+        run: |
+          set -o pipefail
+          cargo build --release --bin oneclient_app 2>&1 | tee build.log
+
+      # Logs are only downloadable by people signed in to github.com, so put the
+      # compiler's complaints in the run summary where anyone can read them.
+      - name: Show build errors in the run summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo '## Build errors'
+            echo '```'
+            grep -E '^(error|warning)' -A 12 build.log | head -400 || tail -100 build.log
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Stage app-local VC++ runtime
         shell: bash
