@@ -398,10 +398,8 @@ impl AuthService {
             Err(err) => return Err(err),
         };
 
-        if account.is_offline() && !self.has_microsoft_account().await {
-            return Err(AuthError::OfflineRequiresMicrosoft);
-        }
-
+        // Offline accounts launch standalone (empty token, offline UUID)
+        // singleplayer and `online-mode=false` servers accept them as-is
         Ok(account)
     }
 

@@ -1,0 +1,94 @@
+name: Build My Offline Launcher (.exe)
+
+# Builds a Windows installer (*-setup.exe) + portable .exe from THIS fork
+# (with standalone offline accounts) and uploads them as artifacts.
+# No local compiling needed: Actions tab -> open this workflow ->
+# download the artifact zip -> run the -setup.exe inside it.
+#
+# Triggers on every push to main, and manually via "Run workflow".
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: build-my-exe-${{ github.ref }}
+  cancel-in-progress: true
+
+# Same speed overrides as oneclient_nightly.yml (thin LTO instead of the
+# release profile's fat LTO, which is very slow to link every run)
+env:
+  CARGO_PROFILE_RELEASE_LTO: thin
+  CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+
+jobs:
+  windows-installer:
+    name: Windows x64 installer (.exe)
+    permissions:
+      contents: read
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Setup Rust
+        uses: ./.github/actions/setup-rust
+        with:
+          save-cache: true
+          restore-cache: true
+          # Same namespace/profile as the nightly workflow so its cache is reused
+          cache-namespace: nightly-cache
+
+      - name: Install cargo-packager
+        uses: ./.github/actions/install-cargo-tool
+        with:
+          tool: cargo-packager
+          version: 0.11.8
+
+      - name: Build release binary
+        shell: bash
+        run: cargo build --release --bin oneclient_app
+
+      - name: Stage app-local VC++ runtime
+        shell: bash
+        run: python distribution/windows/bundle-crt.py --arch x64
+
+      - name: Verify staged runtime is Microsoft-signed
+        shell: pwsh
+        run: |
+          $dlls = @(Get-ChildItem 'target/crt/*.dll')
+          if ($dlls.Count -eq 0) { Write-Error 'no CRT DLLs staged'; exit 1 }
+          foreach ($dll in $dlls) {
+            $sig = Get-AuthenticodeSignature $dll.FullName
+            Write-Host "$($dll.Name): $($sig.Status) $($sig.SignerCertificate.Subject)"
+            if ($sig.Status -ne 'Valid') {
+              Write-Error "$($dll.Name) signature is $($sig.Status), refusing to ship it"
+              exit 1
+            }
+            if ($sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') {
+              Write-Error "$($dll.Name) is not signed by Microsoft"
+              exit 1
+            }
+          }
+
+      - name: Package Windows installer (NSIS)
+        shell: bash
+        env:
+          CI: 'true'
+        run: cargo packager --release --formats nsis --verbose
+
+      - name: Upload installer .exe
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: OneClient-Offline-Windows-x64-Installer
+          path: target/release/*-setup.exe
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Upload portable .exe
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: OneClient-Offline-Windows-x64-Portable
+          path: target/release/oneclient_app.exe
+          if-no-files-found: error
+          retention-days: 30

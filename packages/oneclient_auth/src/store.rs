@@ -125,10 +125,8 @@ impl CredentialsStore {
     }
 
     fn insert_offline_account(&mut self, username: String) -> AuthResult<MinecraftAccount> {
-        if !self.has_microsoft_account() {
-            return Err(AuthError::OfflineRequiresMicrosoft);
-        }
-
+        // Offline accounts are standalone: they may be created before (or
+        // without ever) signing in to Microsoft, e.g. from onboarding.
         validate_offline_username(&username)?;
 
         if self
@@ -141,6 +139,13 @@ impl CredentialsStore {
 
         let account = offline_account(username);
         self.users.insert(account.id, account.clone());
+
+        // A first-ever account becomes the default so onboarding can
+        // continue and the launcher can play without another sign-in step
+        if self.default_user.is_none() {
+            self.default_user = Some(account.id);
+        }
+
         Ok(account)
     }
 
@@ -238,10 +243,6 @@ impl CredentialsStore {
         let Some(account) = self.users.get(&id).cloned() else {
             return Ok(None);
         };
-
-        if account.is_offline() && !self.has_microsoft_account() {
-            return Err(AuthError::OfflineRequiresMicrosoft);
-        }
 
         Ok(Some(account))
     }
