@@ -69,7 +69,12 @@ jobs:
             exit 0
           fi
           errors="$RUNNER_TEMP/errors.txt"
-          grep -E '^(error|warning)' -A 12 "$log" > "$errors" || tail -60 "$log" > "$errors"
+          # Real errors first: `cargo` prints workspace-dependency warnings
+          # before it gets to compiling, which would otherwise fill the report.
+          grep -E '^error(\[|:)' -A 10 "$log" | tr -d '\r' > "$errors" || true
+          if [ ! -s "$errors" ]; then
+            grep -E '^warning' -A 6 "$log" | tr -d '\r' > "$errors" || tail -60 "$log" | tr -d '\r' > "$errors"
+          fi
           {
             echo '## Build errors'
             echo '```'
