@@ -64,11 +64,12 @@ jobs:
           # tee'd so a compile error can be reported here: workflow logs need a
           # github.com login, annotations and the run summary do not.
           log="$RUNNER_TEMP/build.log"
+          export CARGO_TERM_COLOR=never
           if cargo build --release --bin oneclient_app 2>&1 | tee "$log"; then
             exit 0
           fi
           errors="$RUNNER_TEMP/errors.txt"
-          grep -E '^(error|warning)' -A 10 "$log" > "$errors" || tail -60 "$log" > "$errors"
+          grep -E '^(error|warning)' -A 12 "$log" > "$errors" || tail -60 "$log" > "$errors"
           {
             echo '## Build errors'
             echo '```'
