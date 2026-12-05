@@ -112,6 +112,21 @@ impl Component for OfflineAccountDialog {
             }
         });
 
+        // Text-only decisions are folded into strings here: `name` is moved into
+        // the submit handler below.
+        let hint = if taken {
+            Some(t("oneclient.settings.accounts.offline.taken").to_string())
+        } else if !name.is_empty() && !valid {
+            Some(t("oneclient.settings.accounts.offline.username_hint").to_string())
+        } else {
+            None
+        };
+        let hint_color = if taken {
+            colors::danger()
+        } else {
+            colors::fg_secondary()
+        };
+
         let on_close = self.on_close.clone();
         let close = on_close.clone();
         // One submit path for the button and for Enter, so neither can skip the
@@ -126,19 +141,6 @@ impl Component for OfflineAccountDialog {
             add_offline.mutate(AddOfflineAccountKeys { username: name.clone() });
         });
         let button_submit = submit.clone();
-
-        let hint = if taken {
-            Some(t("oneclient.settings.accounts.offline.taken").to_string())
-        } else if !name.is_empty() && !valid {
-            Some(t("oneclient.settings.accounts.offline.username_hint").to_string())
-        } else {
-            None
-        };
-        let hint_color = if taken {
-            colors::danger()
-        } else {
-            colors::fg_secondary()
-        };
 
         OverlayPopup::new()
             .on_close(move |()| close.call(()))
