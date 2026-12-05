@@ -63,7 +63,7 @@ jobs:
         run: |
           set -o pipefail
           cargo build --release --bin oneclient_app 2>&1 \
-            | tee build.log \
+            | tee "$RUNNER_TEMP/build.log" \
             | grep --line-buffered -E '^(warning|error)' || true
           if [ -n "${PIPESTATUS[0]:-}" ] && [ "${PIPESTATUS[0]}" != 0 ]; then
             exit 1
@@ -76,14 +76,15 @@ jobs:
         if: failure()
         shell: bash
         run: |
-          summary="$(grep -E '^(error|warning)' -A 12 build.log | head -300)"
+          log="$RUNNER_TEMP/build.log"
+          summary="$(grep -E '^(error|warning)' -A 12 "$log" | head -300)"
           {
             echo '## Build errors'
             echo '```'
-            echo "${summary:-$(tail -100 build.log)}"
+            echo "${summary:-$(tail -100 "$log")}"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -E '^error' build.log | head -10 | while IFS= read -r line; do
+          grep -E '^error' "$log" | head -10 | while IFS= read -r line; do
             line="${line//'%'/'%25'}"
             line="${line//$'\r'/'%0D'}"
             echo "::error::${line}"
@@ -115,7 +116,20 @@ jobs:
         shell: bash
         env:
           CI: 'true'
-        run: cargo packager --release --formats nsis --verbose
+        run: |
+          log="$RUNNER_TEMP/packager.log"
+          set -o pipefail
+          if cargo packager --release --formats nsis --verbose 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          # Surface why bundling failed as annotations, which are readable
+          # without downloading the (signed-in only) workflow log.
+          tail -40 "$log" | while IFS= read -r line; do
+            line="${line//'%'/'%25'}"
+            line="${line//$'\r'/''}"
+            echo "::error::${line}"
+          done
+          exit 1
 
       - name: Upload installer .exe
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
