@@ -268,6 +268,9 @@ impl MutationCapability for AddOfflineAccountMutation {
     async fn on_settled(&self, _keys: &Self::Keys, result: &Result<Self::Ok, Self::Err>) {
         if let Ok(account) = result {
             invalidate_auth_queries(Some(account.id)).await;
+            // Microsoft adds already toast; offline adds were silent, which read
+            // as "nothing happened" when the dialog is not the one on screen
+            notify_account_added(account).await;
         }
     }
 }
@@ -455,6 +458,69 @@ where
     let reader = mutation.read();
     match &*reader.state() {
         MutationStateData::Settled { res: Ok(ok), .. } => Some(ok.clone()),
+        _ => None,
+    }
+}
+
+/// [`mutation_ok`] as a hook: it reads the mutation reactively, so a
+/// [`use_side_effect`] that calls it re-runs when the mutation settles.
+pub fn use_mutation_ok<M>(mutation: &UseMutation<M>) -> Option<M::Ok>
+where
+    M: MutationCapability,
+    M::Ok: Clone,
+{
+    mutation_ok(mutation)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct AddOfflineAccountForm {
+    pub username: String,
+    /// Set once the user pressed Add, so a failure from an earlier attempt is
+    /// not shown again when the dialog is reopened
+    pub attempted: bool,
+    /// Inputs are disabled from the press until the mutation settles, closing
+    /// the window between "Add offline becomes current" and the query refetch
+    /// in which a second press would be a duplicate-username error
+    pub submitting: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum AddOfflineAccountIntent {
+    Edit(String),
+    Submit,
+    Settled,
+}
+
+pub fn add_offline_account_form(
+    mut form: AddOfflineAccountForm,
+    intent: AddOfflineAccountIntent,
+) -> AddOfflineAccountForm {
+    match intent {
+        AddOfflineAccountIntent::Edit(username) => {
+            form.username = username;
+            form.submitting = false;
+        }
+        AddOfflineAccountIntent::Submit => {
+            form.attempted = true;
+            form.submitting = true;
+        }
+        AddOfflineAccountIntent::Settled => form.submitting = false,
+    }
+    form
+}
+
+/// Inline error text for a form: a settled failure, or a retry that is still
+/// failing. Unlike [`mutation_error`] this needs no `Clone` on the error.
+pub fn mutation_err_text<M>(mutation: &UseMutation<M>) -> Option<String>
+where
+    M: MutationCapability,
+    M::Err: std::fmt::Display,
+{
+    match &*mutation.read().state() {
+        MutationStateData::Settled { res: Err(err), .. } => Some(err.to_string()),
+        MutationStateData::Loading {
+            res: Some(Err(err)),
+        } => Some(err.to_string()),
         _ => None,
     }
 }

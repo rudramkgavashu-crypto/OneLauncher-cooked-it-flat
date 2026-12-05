@@ -11,9 +11,12 @@ change_templates = [
   "- $summary",
 ]
 
+# This fork releases itself, not upstream: knope writes release notes and
+# tags against these coordinates. Point them at your own fork if you rename
+# it, or cut releases upstream side instead.
 [github]
-owner = "Polyfrost"
-repo = "OneLauncher"
+owner = "rudramkgavashu-crypto"
+repo = "OneLauncher-cooked-it-flat"
 
 [[workflows]]
 name = "prepare-release"

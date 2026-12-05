@@ -5,11 +5,13 @@ name: Build My Offline Launcher (.exe)
 # No local compiling needed: Actions tab -> open this workflow ->
 # download the artifact zip -> run the -setup.exe inside it.
 #
-# Triggers on every push to main, and manually via "Run workflow".
+# Triggered manually via "Run workflow" only. The upstream
+# `OneClient Nightly (Unsigned)` workflow already builds Windows x64 (and
+# ARM64, macOS, Linux) on every push to main; a second full Windows build
+# on every push just doubles the longest job in the repo for the same
+# binary. Run this when you specifically want the NSIS installer.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
 
 concurrency:
