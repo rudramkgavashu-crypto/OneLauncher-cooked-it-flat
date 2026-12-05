@@ -101,13 +101,14 @@ impl Component for OfflineAccountDialog {
             }
         });
 
-        // Inputs unlock once the attempt settles, whatever the outcome
+        // Inputs unlock once the attempt settles, whatever the outcome. The
+        // next value is built before `set`, because `peek()`'s read guard must
+        // not overlap the mutable borrow `set` takes.
         use_side_effect(move || {
             if !running && form.read().submitting {
-                form.set(add_offline_account_form(
-                    form.peek().clone(),
-                    AddOfflineAccountIntent::Settled,
-                ));
+                let settled =
+                    add_offline_account_form(form.peek().clone(), AddOfflineAccountIntent::Settled);
+                form.set(settled);
             }
         });
 
@@ -119,10 +120,9 @@ impl Component for OfflineAccountDialog {
             if !valid || taken || busy {
                 return;
             }
-            form.set(add_offline_account_form(
-                form.peek().clone(),
-                AddOfflineAccountIntent::Submit,
-            ));
+            let submitting =
+                add_offline_account_form(form.peek().clone(), AddOfflineAccountIntent::Submit);
+            form.set(submitting);
             add_offline.mutate(AddOfflineAccountKeys { username: name.clone() });
         });
         let button_submit = submit.clone();
