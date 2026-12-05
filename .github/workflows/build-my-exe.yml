@@ -61,31 +61,26 @@ jobs:
       - name: Build release binary
         shell: bash
         run: |
-          # pipefail so a compile error fails the step; the tee is only there so
-          # the error can be reported below (workflow logs need a github.com login)
-          set -o pipefail
-          cargo build --release --bin oneclient_app 2>&1 | tee "$RUNNER_TEMP/build.log"
-
-      # Workflow logs are only downloadable by people signed in to github.com.
-      # Put the compiler's complaints in the run summary (readable from the run
-      # page) and as annotations on the commit (readable over the API).
-      - name: Show build errors
-        if: failure()
-        shell: bash
-        run: |
+          # tee'd so a compile error can be reported here: workflow logs need a
+          # github.com login, annotations and the run summary do not.
           log="$RUNNER_TEMP/build.log"
-          summary="$(grep -E '^(error|warning)' -A 12 "$log" | head -300)"
+          if cargo build --release --bin oneclient_app 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          errors="$RUNNER_TEMP/errors.txt"
+          grep -E '^(error|warning)' -A 10 "$log" > "$errors" || tail -60 "$log" > "$errors"
           {
             echo '## Build errors'
             echo '```'
-            echo "${summary:-$(tail -100 "$log")}"
+            head -200 "$errors"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
-          grep -E '^error' "$log" | head -10 | while IFS= read -r line; do
+          while IFS= read -r line; do
             line="${line//'%'/'%25'}"
-            line="${line//$'\r'/'%0D'}"
+            line="${line//$'\r'/''}"
             echo "::error::${line}"
-          done
+          done < "$errors"
+          exit 1
 
       - name: Stage app-local VC++ runtime
         shell: bash
