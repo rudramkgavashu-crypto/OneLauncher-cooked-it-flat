@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use freya::prelude::*;
 use oneclient_core::rust_clients::{
     self, RustClient, RustClientId, SupportedState, supported_platform,
@@ -115,8 +117,25 @@ impl Component for SettingsRustClients {
             // Only the card being downloaded shows a bar
             let progress = download
                 .as_ref()
-                .filter(|download| download.label.contains(client.name))
+                .filter(|download| download.client == client.id)
                 .map(|download| (download.current, download.total));
+
+            let reload = {
+                let mut lookups = lookups;
+                let id = client.id;
+                Rc::new(move || {
+                    let mut lookups = lookups;
+                    spawn(async move {
+                        let next = load(id).await;
+                        let mut current = lookups.peek().clone();
+                        match current.iter_mut().find(|(entry, _)| *entry == id) {
+                            Some(entry) => entry.1 = next,
+                            None => current.push((id, next)),
+                        }
+                        lookups.set(current);
+                    });
+                }) as Rc<dyn Fn()>
+            };
 
             page = page.child(client_card(
                 client,
@@ -125,6 +144,7 @@ impl Component for SettingsRustClients {
                 progress,
                 dispatch.clone(),
                 pending_link,
+                reload,
             ));
         }
 
@@ -206,6 +226,8 @@ fn client_card(
     progress: Option<(u64, u64)>,
     dispatch: crate::Actions,
     pending_link: State<Option<String>>,
+    // Re-reads the card after an install, so it stops offering "Install"
+    reload: Rc<dyn Fn()>,
 ) -> impl IntoElement {
     let description = match client.id {
         RustClientId::Pomme => t("oneclient.settings.rust_clients.pomme.description"),
@@ -242,6 +264,7 @@ fn client_card(
         let mut busy = busy;
         let dispatch = dispatch;
         let id = client.id;
+        let reload_after_install = reload.clone();
         let start = move |_| {
             if *busy.peek() == Some(id) {
                 return;
@@ -257,6 +280,9 @@ fn client_card(
                     Err(err) => Err(err),
                 };
                 busy.set(None);
+                if result.is_ok() {
+                    reload_after_install();
+                }
                 match result {
                     Ok(installed) => dispatch
                         .notify(t("oneclient.settings.rust_clients.installed.title"))

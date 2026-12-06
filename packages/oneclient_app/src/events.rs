@@ -237,9 +237,23 @@ impl EventPump {
                     ref label,
                     current,
                     total,
-                }) if id == oneclient_core::rust_clients::DOWNLOAD_PROGRESS => {
+                }) => {
+                    // Checked inside the arm rather than in a guard so the id is
+                    // resolved once and cannot disagree with the match
+                    let Some(client) =
+                        oneclient_core::rust_clients::RustClientId::from_progress_id(id)
+                    else {
+                        engine_events.push(Event::Progress(ProgressEvent::Update {
+                            id,
+                            label: label.clone(),
+                            current,
+                            total,
+                        }));
+                        continue;
+                    };
                     // Cleared at 100% rather than left sitting full
                     rust_download = Some((current < total).then(|| RustClientDownload {
+                        client,
                         label: label.clone(),
                         current,
                         total,

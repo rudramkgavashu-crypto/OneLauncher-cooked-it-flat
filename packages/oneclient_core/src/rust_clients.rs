@@ -75,10 +75,44 @@ const POMME_RELEASES: &str = "https://api.github.com/repos/PommeMC/Client/releas
 const POMME_DOWNLOAD_ROOT: &str = "https://github.com/PommeMC/Client/releases/download";
 const SUMS_FILE: &str = "sha256sums.txt";
 
-/// Progress id for the install download, so the UI can show a bar for it the
-/// way it does for the storage scan
-pub const DOWNLOAD_PROGRESS: uuid::Uuid =
-    uuid::Uuid::from_u128(0x5255_5354_434C_4E54_0000_0000_0000_0001);
+/// Progress ids for the install download, one per client.
+///
+/// One id per client rather than one shared id: the UI needs to know which card
+/// owns a bar, and deriving that from the label is how the first version broke
+/// (the label is `Downloading pomme-client-windows-x64.zip`, which never
+/// contains the display name `Pomme`).
+const DOWNLOAD_PROGRESS_IDS: [uuid::Uuid; 2] = [
+    uuid::Uuid::from_u128(0x5255_5354_434C_4E54_0000_0000_0000_0001),
+    uuid::Uuid::from_u128(0x5255_5354_434C_4E54_0000_0000_0000_0002),
+];
+
+impl RustClientId {
+    /// The name shown in the UI
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            RustClientId::Pomme => "Pomme",
+            RustClientId::Horizon => "Horizon",
+        }
+    }
+
+    /// The progress id this client's download reports under
+    #[must_use]
+    pub fn progress_id(self) -> uuid::Uuid {
+        match self {
+            RustClientId::Pomme => DOWNLOAD_PROGRESS_IDS[0],
+            RustClientId::Horizon => DOWNLOAD_PROGRESS_IDS[1],
+        }
+    }
+
+    /// Which client a progress id belongs to, if any
+    #[must_use]
+    pub fn from_progress_id(id: uuid::Uuid) -> Option<Self> {
+        [RustClientId::Pomme, RustClientId::Horizon]
+            .into_iter()
+            .find(|client| client.progress_id() == id)
+    }
+}
 
 impl RustClient {
     #[must_use]
@@ -217,6 +251,27 @@ pub fn executable_name(platform: Platform) -> &'static str {
     }
 }
 
+/// Finds the binary after unpacking.
+///
+/// A release zip is not guaranteed to put the binary at its root: packing tools
+/// commonly emit `pomme-client-windows-x64/pomme-client.exe`, and the first
+/// version of this assumed the root, so a perfectly good download was thrown
+/// away as "wrong layout". One level of nesting is searched before giving up.
+#[must_use]
+pub fn find_executable(dir: &std::path::Path, platform: Platform) -> Option<PathBuf> {
+    let name = executable_name(platform);
+    let direct = dir.join(name);
+    if direct.is_file() {
+        return Some(direct);
+    }
+
+    let entries = std::fs::read_dir(dir).ok()?;
+    entries
+        .flatten()
+        .map(|entry| entry.path().join(name))
+        .find(|candidate| candidate.is_file())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstalledClient {
     pub client: RustClientId,
@@ -235,10 +290,7 @@ struct InstalledMarker {
 
 pub async fn installed(client: RustClientId, platform: Platform) -> Option<InstalledClient> {
     let dir = install_dir(client).ok()?;
-    let exe = dir.join(executable_name(platform));
-    if !exe.is_file() {
-        return None;
-    }
+    let exe = find_executable(&dir, platform)?;
     let tag = polyio::read_json::<InstalledMarker>(&dir.join(INSTALL_FILE))
         .await
         .map(|marker| marker.tag)
@@ -415,8 +467,12 @@ pub async fn install(
         &staging,
         ResponseOptions {
             notify: Some(
-                ResponseNotifyOptions::standalone(format!("Downloading {}", asset.name))
-                    .with_id(DOWNLOAD_PROGRESS),
+                ResponseNotifyOptions::standalone(format!(
+                    "Downloading {} for {}",
+                    asset.name,
+                    client.name()
+                ))
+                .with_id(client.progress_id()),
             ),
         },
         events,
@@ -432,12 +488,9 @@ pub async fn install(
     polyio::extract_zip(&staging, &dir).await?;
     let _ = polyio::remove_file(&staging).await;
 
-    let exe = dir.join(executable_name(platform));
-    if !exe.is_file() {
-        return Err(LauncherError::RustClientArchiveLayout {
-            expected: executable_name(platform).to_string(),
-        });
-    }
+    let exe = find_executable(&dir, platform).ok_or_else(|| LauncherError::RustClientArchiveLayout {
+        expected: executable_name(platform).to_string(),
+    })?;
 
     polyio::write_json_atomic(
         &dir.join(INSTALL_FILE),
@@ -572,6 +625,54 @@ cccc *pomme-client-linux-x64-gnu.zip
         let asset = "pomme-client-windows-x64.zip";
         assert!(checksum_for(&format!("n/a  {asset}"), asset).is_none());
         assert!(checksum_for(&format!("abc  {asset}"), asset).is_none());
+    }
+
+    #[test]
+    fn the_binary_is_found_at_the_root_or_one_folder_down() {
+        let root = std::env::temp_dir().join("oneclient-find-exe");
+        let _ = std::fs::remove_dir_all(&root);
+
+        // Nothing yet
+        std::fs::create_dir_all(&root).unwrap();
+        assert!(find_executable(&root, Platform::WindowsX64).is_none());
+
+        // Wrapped in a folder, which is what a packed release usually looks like
+        let nested = root.join("pomme-client-windows-x64");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::fs::write(nested.join("pomme-client.exe"), b"binary").unwrap();
+        assert_eq!(
+            find_executable(&root, Platform::WindowsX64),
+            Some(nested.join("pomme-client.exe"))
+        );
+
+        // And at the root, where a bare zip puts it
+        std::fs::write(root.join("pomme-client.exe"), b"binary").unwrap();
+        assert_eq!(
+            find_executable(&root, Platform::WindowsX64),
+            Some(root.join("pomme-client.exe"))
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn each_client_reports_under_its_own_progress_id() {
+        assert_ne!(
+            RustClientId::Pomme.progress_id(),
+            RustClientId::Horizon.progress_id()
+        );
+        assert_eq!(
+            RustClientId::from_progress_id(RustClientId::Pomme.progress_id()),
+            Some(RustClientId::Pomme)
+        );
+        assert_eq!(
+            RustClientId::from_progress_id(RustClientId::Horizon.progress_id()),
+            Some(RustClientId::Horizon)
+        );
+        assert_eq!(
+            RustClientId::from_progress_id(uuid::Uuid::nil()),
+            None,
+            "an unrelated progress id must not be claimed"
+        );
     }
 
     #[test]

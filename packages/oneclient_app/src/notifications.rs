@@ -768,6 +768,9 @@ impl NotificationState {
                 if id == oneclient_auth::MICROSOFT_LOGIN_PROGRESS => {}
             Event::Progress(ProgressEvent::Update { id, .. })
                 if id == oneclient_core::storage::STORAGE_SCAN_PROGRESS => {}
+            // The Rust clients page draws its own bar for these
+            Event::Progress(ProgressEvent::Update { id, .. })
+                if oneclient_core::rust_clients::RustClientId::from_progress_id(id).is_some() => {}
             Event::Progress(ProgressEvent::Update {
                 id,
                 label,

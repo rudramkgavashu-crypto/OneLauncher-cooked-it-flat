@@ -457,6 +457,10 @@ pub struct LoginProgress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustClientDownload {
+    /// Which card owns this bar. Carried explicitly: matching it out of the
+    /// label broke once, because the label is the asset file name and
+    /// "Downloading pomme-client-windows-x64.zip" does not contain "Pomme".
+    pub client: oneclient_core::rust_clients::RustClientId,
     pub label: String,
     pub current: u64,
     pub total: u64,
