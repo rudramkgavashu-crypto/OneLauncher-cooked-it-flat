@@ -68,7 +68,8 @@ impl Component for SettingsRustClients {
         // one that starts the lookup; the refresh button covers the rest.
         {
             let mut first = use_state(|| true);
-            let refresh = refresh.clone();
+            // The closure mutates the state it captured, so it is called as FnMut
+            let mut refresh = refresh.clone();
             use_side_effect(move || {
                 if *first.peek() {
                     first.set(false);
@@ -77,7 +78,7 @@ impl Component for SettingsRustClients {
             });
         }
 
-        let refresh_again = refresh;
+        let mut refresh_again = refresh;
         let refresh_button = Button::new()
             .secondary()
             .on_press(move |_| refresh_again())
