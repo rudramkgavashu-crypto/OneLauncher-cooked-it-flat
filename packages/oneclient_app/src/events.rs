@@ -15,7 +15,9 @@ use crate::chat::{ChatMessage, ChatToast};
 use crate::hooks::{Actions, PumpSignal};
 use crate::i18n::t;
 use crate::notifications::{MESSAGE_TOAST_TTL, PendingPromptView};
-use crate::state::{AppChannel, AppState, GameState, LoginProgress, StorageScanProgress};
+use crate::state::{
+    AppChannel, AppState, GameState, LoginProgress, RustClientDownload, StorageScanProgress,
+};
 
 /// Maximum time to batch live log updates before notifying game subscribers
 const GAME_LOG_FLUSH: Duration = Duration::from_millis(120);
@@ -162,6 +164,7 @@ impl EventPump {
         let mut crashed: Vec<oneclient_events::GameCrash> = Vec::new();
         let mut login: Option<Option<LoginProgress>> = None;
         let mut storage_scan: Option<Option<StorageScanProgress>> = None;
+        let mut rust_download: Option<Option<RustClientDownload>> = None;
         let mut sync_complete = false;
         let mut chat_events: Vec<ChatEvent> = Vec::new();
         let mut presence: Vec<(uuid::Uuid, bool)> = Vec::new();
@@ -224,6 +227,33 @@ impl EventPump {
                     total,
                 }) if id == oneclient_core::storage::STORAGE_SCAN_PROGRESS => {
                     storage_scan = Some((current < total).then(|| StorageScanProgress {
+                        label: label.clone(),
+                        current,
+                        total,
+                    }));
+                }
+                Event::Progress(ProgressEvent::Update {
+                    id,
+                    ref label,
+                    current,
+                    total,
+                }) => {
+                    // Checked inside the arm rather than in a guard so the id is
+                    // resolved once and cannot disagree with the match
+                    let Some(client) =
+                        oneclient_core::rust_clients::RustClientId::from_progress_id(id)
+                    else {
+                        engine_events.push(Event::Progress(ProgressEvent::Update {
+                            id,
+                            label: label.clone(),
+                            current,
+                            total,
+                        }));
+                        continue;
+                    };
+                    // Cleared at 100% rather than left sitting full
+                    rust_download = Some((current < total).then(|| RustClientDownload {
+                        client,
                         label: label.clone(),
                         current,
                         total,
@@ -349,6 +379,12 @@ impl EventPump {
             self.station
                 .write_channel(AppChannel::StorageScan)
                 .storage_scan = progress;
+        }
+
+        if let Some(progress) = rust_download {
+            self.station
+                .write_channel(AppChannel::RustClientDownload)
+                .rust_client_download = progress;
         }
 
         if !engine_events.is_empty() {

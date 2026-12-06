@@ -79,6 +79,45 @@ async fn default_offline_works_when_last_microsoft_removed() {
     assert!(account.is_offline());
 }
 
+#[tokio::test]
+async fn standalone_offline_account_resolves_for_launch_without_any_microsoft_account() {
+    isolate_launcher_dir();
+
+    // The exact feature path: onboarding adds an offline account to a store that
+    // has never seen a Microsoft sign-in, then the launcher asks for an account
+    // to play with. Nothing here may touch the network. The account is persisted
+    // the way the dialog does it, then read back off disk like a fresh launch.
+    {
+        let mut store = CredentialsStore::default();
+        store
+            .add_offline_account_and_save("Steve".into())
+            .await
+            .unwrap();
+    }
+    let store = CredentialsStore::load().await.unwrap();
+
+    let service = oneclient_auth::AuthService::with_store(
+        store,
+        oneclient_net::RequestClient::new(oneclient_net::NetConfig::default())
+            .expect("net client"),
+        oneclient_events::EventBus::channel().0,
+    );
+
+    let account = service
+        .default_account_for_launch()
+        .await
+        .expect("an offline-only store must not fail the launch path")
+        .expect("the offline account should be launchable");
+
+    assert_eq!(account.username, "Steve");
+    assert!(account.is_offline());
+    assert!(account.access_token.is_empty());
+    assert!(
+        !account.needs_sign_in(),
+        "an offline account always plays, it never needs a sign-in"
+    );
+}
+
 #[test]
 fn token_expiring_imminently_counts_as_expired() {
     let mut account = fake_microsoft_account("MsaUser");

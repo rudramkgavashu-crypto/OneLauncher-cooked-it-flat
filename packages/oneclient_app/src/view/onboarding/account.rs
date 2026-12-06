@@ -1,17 +1,13 @@
 use freya::prelude::*;
-use freya::query::MutationStateData;
 use oneclient_auth::MinecraftAccount;
 
 use crate::components::{
-    Avatar, Button, Icon, IconType, OverlayPopup, TextInput, use_microsoft_login,
+    Avatar, Button, Icon, IconType, OfflineAccountDialog, use_microsoft_login,
 };
-use crate::hooks::{
-    AddOfflineAccountKeys, try_default_account, use_add_offline_account, use_current_account,
-};
+use crate::hooks::{try_accounts, try_default_account, use_accounts, use_current_account};
 use crate::i18n::t;
 use crate::routes::Route;
-use crate::theme::{colors, rounded, text_size};
-use crate::ui::border_all_color;
+use crate::theme::{colors, text_size};
 use crate::view::onboarding::{
     onboarding_illustration, onboarding_nav, onboarding_page, step_heading,
 };
@@ -22,54 +18,17 @@ pub struct OnboardingAccount;
 impl Component for OnboardingAccount {
     fn render(&self) -> impl IntoElement {
         let account_query = use_current_account();
+        let accounts_query = use_accounts();
         let msa = use_microsoft_login();
-        let add_offline = use_add_offline_account();
 
-        let mut username = use_state(String::new);
         let mut show_offline = use_state(|| false);
-        let mut closing_offline = use_state(|| false);
-
-        // Close the dialog once adding settles: success clears the form,
-        // failure keeps it open so the inline error can be fixed
-        use_side_effect(move || {
-            if !*closing_offline.read() {
-                return;
-            }
-            match &*add_offline.read().state() {
-                MutationStateData::Settled { res: Ok(_), .. } => {
-                    closing_offline.set(false);
-                    show_offline.set(false);
-                    username.set(String::new());
-                }
-                MutationStateData::Settled { res: Err(_), .. } => {
-                    closing_offline.set(false);
-                }
-                _ => {}
-            }
-        });
 
         let account = try_default_account(&account_query);
-        let has_account = account.is_some();
-
-        let offline_name = username.read().trim().to_string();
-        let offline_uuid = (!offline_name.is_empty())
-            .then(|| oneclient_auth::offline_uuid(&offline_name).to_string());
-        let offline_error = match &*add_offline.read().state() {
-            MutationStateData::Settled { res: Err(err), .. } => Some(err.to_string()),
-            MutationStateData::Loading {
-                res: Some(Err(err)),
-            } => Some(err.to_string()),
-            _ => None,
-        };
-
-        let on_confirm_offline = move |_| {
-            let name = username.peek().trim().to_string();
-            if name.is_empty() {
-                return;
-            }
-            add_offline.mutate(AddOfflineAccountKeys { username: name });
-            closing_offline.set(true);
-        };
+        // Continue follows the same rule as the rest of the wizard: an account
+        // exists (offline or Microsoft), not "signed in to Microsoft". Reading
+        // the list too means it lights up even if the default read lags behind.
+        let has_account = account.is_some()
+            || try_accounts(&accounts_query).is_some_and(|accounts| !accounts.is_empty());
 
         let content = rect()
             .vertical()
@@ -109,12 +68,9 @@ impl Component for OnboardingAccount {
             .height(Size::fill())
             .child(page)
             .maybe_child(show_offline.read().then(|| {
-                offline_dialog(
-                    username,
-                    offline_uuid,
-                    offline_error,
-                    on_confirm_offline,
-                    show_offline,
+                OfflineAccountDialog::new(
+                    move |()| show_offline.set(false),
+                    move |()| show_offline.set(false),
                 )
             }))
             .maybe_child(msa.popup())
@@ -190,7 +146,7 @@ fn sign_in_card(
                 .enabled(!pending)
                 .on_press(on_add_offline)
                 .child(Icon::new(IconType::Plus).size(16.))
-                .text(t("oneclient.settings.accounts.add_offline")),
+                .text(t("oneclient.onboarding.account.continue_offline")),
         )
         .maybe_child(error.map(|message| {
             rect()
@@ -210,117 +166,5 @@ fn sign_in_card(
                 )
                 .into_element()
         }))
-        .into_element()
-}
-
-fn offline_dialog(
-    username: State<String>,
-    uuid_preview: Option<String>,
-    error: Option<String>,
-    on_confirm: impl FnMut(Event<PressEventData>) + 'static,
-    mut show_offline: State<bool>,
-) -> impl IntoElement {
-    OverlayPopup::new()
-        .on_close(move |()| show_offline.set(false))
-        .child(
-            rect()
-                .width(Size::window_percent(100.))
-                .height(Size::window_percent(100.))
-                .center()
-                .child(
-                    rect()
-                        .vertical()
-                        .width(Size::px(380.))
-                        .max_width(Size::window_percent(90.))
-                        .spacing(16.)
-                        .padding(Gaps::new_all(20.))
-                        .corner_radius(rounded(16.))
-                        .background(colors::page_elevated())
-                        .border(border_all_color(1., colors::component_border()))
-                        .child(
-                            label()
-                                .text(t("oneclient.settings.accounts.offline.title"))
-                                .font_size(text_size(18.))
-                                .font_weight(FontWeight::SEMI_BOLD)
-                                .color(colors::fg_primary()),
-                        )
-                        .child(
-                            rect()
-                                .vertical()
-                                .width(Size::fill())
-                                .spacing(6.)
-                                .child(field_label(t(
-                                    "oneclient.settings.accounts.offline.username",
-                                )))
-                                .child(TextInput::new(username).placeholder(t(
-                                    "oneclient.settings.accounts.offline.username_placeholder",
-                                ))),
-                        )
-                        .child(
-                            rect()
-                                .vertical()
-                                .width(Size::fill())
-                                .spacing(6.)
-                                .child(field_label("UUID"))
-                                .child(
-                                    label()
-                                        .text(uuid_preview.unwrap_or_else(|| "-".to_string()))
-                                        .font_size(text_size(12.))
-                                        .color(colors::fg_secondary()),
-                                ),
-                        )
-                        .map(error, |el, msg| {
-                            el.child(
-                                rect()
-                                    .horizontal()
-                                    .width(Size::fill())
-                                    .content(Content::Flex)
-                                    .cross_align(Alignment::Center)
-                                    .spacing(6.)
-                                    .child(
-                                        Icon::new(IconType::AlertTriangle)
-                                            .size(13.)
-                                            .color(colors::danger()),
-                                    )
-                                    .child(
-                                        label()
-                                            .text(msg)
-                                            .font_size(text_size(12.))
-                                            .width(Size::flex(1.0))
-                                            .color(colors::danger()),
-                                    ),
-                            )
-                        })
-                        .child(
-                            rect()
-                                .horizontal()
-                                .width(Size::fill())
-                                .main_align(Alignment::End)
-                                .spacing(8.)
-                                .child(
-                                    Button::new()
-                                        .ghost()
-                                        .on_press(move |_| show_offline.set(false))
-                                        .text(t("oneclient.common.cancel")),
-                                )
-                                .child(
-                                    Button::new()
-                                        .primary()
-                                        .on_press(on_confirm)
-                                        .child(Icon::new(IconType::Plus).size(16.))
-                                        .text(t("oneclient.settings.accounts.offline.confirm")),
-                                ),
-                        ),
-                ),
-        )
-        .into_element()
-}
-
-fn field_label(text: &str) -> impl IntoElement {
-    label()
-        .text(text.to_string())
-        .font_size(text_size(11.))
-        .font_weight(FontWeight::MEDIUM)
-        .color(colors::fg_secondary())
         .into_element()
 }

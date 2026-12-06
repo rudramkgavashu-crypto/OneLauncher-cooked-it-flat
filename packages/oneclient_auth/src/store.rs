@@ -85,8 +85,34 @@ impl CredentialsStore {
             .any(|account| account.kind == AccountKind::Microsoft)
     }
 
+    /// Alphabetical, so the order is identical on every launch: `users` is a
+    /// `HashMap`, whose iteration order is randomised per process. Ordering by
+    /// anything that changes (`expires` is rewritten on every token refresh)
+    /// would make rows jump around between starts instead.
     pub fn list_accounts(&self) -> Vec<MinecraftAccount> {
-        self.users.values().cloned().collect()
+        let mut accounts: Vec<MinecraftAccount> = self.users.values().cloned().collect();
+        accounts.sort_by(|a, b| {
+            a.username
+                .to_ascii_lowercase()
+                .cmp(&b.username.to_ascii_lowercase())
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        accounts
+    }
+
+    /// The id [`Self::list_accounts`] shows first. Used as the implicit default
+    /// so "the first account" is stable instead of a random `HashMap` key, and
+    /// without cloning every account on this hot path.
+    fn first_account_id(&self) -> Option<Uuid> {
+        self.users
+            .values()
+            .min_by(|a, b| {
+                a.username
+                    .to_ascii_lowercase()
+                    .cmp(&b.username.to_ascii_lowercase())
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+            .map(|account| account.id)
     }
 
     pub fn get_account(&self, id: Uuid) -> Option<&MinecraftAccount> {
@@ -140,8 +166,9 @@ impl CredentialsStore {
         let account = offline_account(username);
         self.users.insert(account.id, account.clone());
 
-        // A first-ever account becomes the default so onboarding can
-        // continue and the launcher can play without another sign-in step
+        // A first-ever account becomes the default so onboarding can continue
+        // and the launcher can play without another sign-in step. Later ones do
+        // not: adding an account must not silently change which one launches.
         if self.default_user.is_none() {
             self.default_user = Some(account.id);
         }
@@ -191,7 +218,9 @@ impl CredentialsStore {
         let removed = self.users.remove(&id);
 
         if self.default_user == Some(id) {
-            self.default_user = self.users.keys().copied().next();
+            // Same order the account lists show, so "the next account" is the
+            // one at the top of the switcher rather than a random `HashMap` key
+            self.default_user = self.first_account_id();
         }
 
         self.save().await?;
@@ -213,9 +242,7 @@ impl CredentialsStore {
 
     #[tracing::instrument(level = "debug", skip_all)]
     pub async fn resolve_default_id(&mut self) -> AuthResult<Option<Uuid>> {
-        let id = self
-            .default_user
-            .or_else(|| self.users.keys().copied().next());
+        let id = self.default_user.or_else(|| self.first_account_id());
 
         let Some(id) = id else {
             return Ok(None);

@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 
@@ -91,36 +91,7 @@ impl Component for ClusterMods {
                     .collect();
             }
         }
-        let identity = |item: &PackageEntry| {
-            (!item.author.is_empty()).then(|| (item.name.to_lowercase(), item.author.to_lowercase()))
-        };
-        let mut folded = HashSet::new();
-        for i in 0..items.len() {
-            if items[i].in_bundle() {
-                continue;
-            }
-            let Some(own) = identity(&items[i]) else {
-                continue;
-            };
-            let matches: Vec<usize> = (0..items.len())
-                .filter(|&j| {
-                    items[j].in_bundle()
-                        && items[j].copies.is_empty()
-                        && !folded.contains(&j)
-                        && identity(&items[j]).as_ref() == Some(&own)
-                })
-                .collect();
-            for j in matches {
-                folded.insert(j);
-                let copy = items[j].clone();
-                items[i].copies.push(copy);
-            }
-        }
-        let mut index = 0;
-        items.retain(|_| {
-            index += 1;
-            !folded.contains(&(index - 1))
-        });
+        fold_duplicates(&mut items);
 
         cluster_content()
             .child(ModsFolderSync {
@@ -160,5 +131,155 @@ impl Component for ModsFolderSync {
         let mut hasher = DefaultHasher::new();
         (self.cluster_id, &self.folder).hash(&mut hasher);
         DiffKey::U64(hasher.finish())
+    }
+}
+
+/// Groups bundled copies of the same mod under the row that owns it.
+///
+/// The previous version rescanned the whole list once per owner and lowercased
+/// two fields per comparison, so a cluster with 300 bundled mods did roughly
+/// 70,000 `String` allocations per render — on every re-render of the page.
+/// Grouping by identity once makes it a single pass and preserves row order: a
+/// copy is moved only when an owner with the same identity exists, and a row
+/// nobody claims keeps its place.
+fn fold_duplicates(items: &mut Vec<PackageEntry>) {
+    let identity = |item: &PackageEntry| {
+        (!item.author.is_empty()).then(|| (item.name.to_lowercase(), item.author.to_lowercase()))
+    };
+
+    // Every bundled row that could be folded, by the identity it shares
+    let mut grouped: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    for (index, item) in items.iter().enumerate() {
+        if !item.in_bundle() || !item.copies.is_empty() {
+            continue;
+        }
+        if let Some(key) = identity(item) {
+            grouped.entry(key).or_default().push(index);
+        }
+    }
+    if grouped.is_empty() {
+        return;
+    }
+
+    // Owners keep their order; copies attach to the first owner of their identity
+    let mut folded = HashSet::new();
+    for index in 0..items.len() {
+        if items[index].in_bundle() {
+            continue;
+        }
+        let Some(own) = identity(&items[index]) else {
+            continue;
+        };
+        let Some(copies) = grouped.get_mut(&own) else {
+            continue;
+        };
+        for &copy in copies.iter() {
+            folded.insert(copy);
+            let copy = items[copy].clone();
+            items[index].copies.push(copy);
+        }
+        copies.clear();
+    }
+
+    // Rows no owner claimed stay visible; only genuinely folded ones leave
+    let mut index = 0;
+    items.retain(|_| {
+        index += 1;
+        !folded.contains(&(index - 1))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use oneclient_content::packages::ProviderId;
+
+    use super::*;
+
+    fn row(name: &str, author: &str, bundled: bool) -> PackageEntry {
+        PackageEntry {
+            package_id: format!("{name}-{bundled}"),
+            bundle_name: bundled.then(|| "pack".to_string()),
+            provider: ProviderId::Modrinth,
+            github_hosted: false,
+            github_url: None,
+            name: name.to_string(),
+            file_name: format!("{name}.jar"),
+            cluster_file_name: format!("{name}.jar"),
+            author: author.to_string(),
+            version: None,
+            description: String::new(),
+            icon_url: None,
+            size: 1,
+            categories: Vec::new(),
+            enabled: true,
+            installed: true,
+            hash: None,
+            manifest_default: false,
+            hidden: false,
+            opted_in: true,
+            advanced: false,
+            deleted: false,
+            update_available: false,
+            copy_status: None,
+            copies: Vec::new(),
+            seen_status: SeenStatus::Seen,
+            essential: None,
+            bisect_role: None,
+            locked: false,
+            modpack: None,
+            added_at: None,
+            published_at: None,
+        }
+    }
+
+    #[test]
+    fn bundled_copies_fold_into_the_owner() {
+        let mut items = vec![
+            row("Sodium", "jellysquid", false),
+            row("Sodium", "jellysquid", true),
+            row("Sodium", "jellysquid", true),
+            row("Lithium", "jellysquid", false),
+        ];
+
+        fold_duplicates(&mut items);
+
+        assert_eq!(items.len(), 2, "both bundled copies are folded away");
+        assert_eq!(items[0].name, "Sodium");
+        assert_eq!(items[0].copies.len(), 2, "and land on the owner");
+        assert_eq!(items[1].name, "Lithium");
+        assert!(items[1].copies.is_empty());
+    }
+
+    #[test]
+    fn a_bundled_row_with_no_owner_is_kept() {
+        // Nothing must silently disappear from the user's mod list
+        let mut items = vec![row("Sodium", "jellysquid", false), row("Orphan", "nobody", true)];
+
+        fold_duplicates(&mut items);
+
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[1].name, "Orphan");
+    }
+
+    #[test]
+    fn rows_without_an_author_are_never_folded() {
+        let mut items = vec![row("Adhoc", "", false), row("Adhoc", "", true)];
+
+        fold_duplicates(&mut items);
+
+        assert_eq!(items.len(), 2, "with no author there is nothing to group by");
+    }
+
+    #[test]
+    fn identity_is_case_insensitive() {
+        let mut items = vec![
+            row("Sodium", "JellySquid", false),
+            row("sodium", "jellysquid", true),
+        ];
+
+        fold_duplicates(&mut items);
+
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].copies.len(), 1);
     }
 }

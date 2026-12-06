@@ -5,12 +5,23 @@ name: Build My Offline Launcher (.exe)
 # No local compiling needed: Actions tab -> open this workflow ->
 # download the artifact zip -> run the -setup.exe inside it.
 #
-# Triggers on every push to main, and manually via "Run workflow".
+# Triggered manually via "Run workflow" only. The upstream
+# `OneClient Nightly (Unsigned)` workflow already builds Windows x64 (and
+# ARM64, macOS, Linux) on every push to main; a second full Windows build
+# on every push just doubles the longest job in the repo for the same
+# binary. Run this when you specifically want the NSIS installer.
+#
+# Pass `release_tag` to also attach the installers to a GitHub Release, so
+# the installer shows up in the repo's Releases tab instead of only as a
+# 30-day Actions artifact.
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release tag to attach the installers to (e.g. v2.14.1-offline.1). Leave empty for artifacts only.'
+        required: false
+        type: string
 
 concurrency:
   group: build-my-exe-${{ github.ref }}
@@ -25,8 +36,10 @@ env:
 jobs:
   windows-installer:
     name: Windows x64 installer (.exe)
+    # write, not read: needed only to attach the installers to a release.
+    # Pushes nothing back to the repo.
     permissions:
-      contents: read
+      contents: write
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -47,7 +60,33 @@ jobs:
 
       - name: Build release binary
         shell: bash
-        run: cargo build --release --bin oneclient_app
+        run: |
+          # tee'd so a compile error can be reported here: workflow logs need a
+          # github.com login, annotations and the run summary do not.
+          log="$RUNNER_TEMP/build.log"
+          export CARGO_TERM_COLOR=never
+          if cargo build --release --bin oneclient_app 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          errors="$RUNNER_TEMP/errors.txt"
+          # Real errors first: `cargo` prints workspace-dependency warnings
+          # before it gets to compiling, which would otherwise fill the report.
+          grep -E '^error(\[|:)' -A 10 "$log" | tr -d '\r' > "$errors" || true
+          if [ ! -s "$errors" ]; then
+            grep -E '^warning' -A 6 "$log" | tr -d '\r' > "$errors" || tail -60 "$log" | tr -d '\r' > "$errors"
+          fi
+          {
+            echo '## Build errors'
+            echo '```'
+            head -200 "$errors"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r line; do
+            line="${line//'%'/'%25'}"
+            line="${line//$'\r'/''}"
+            echo "::error::${line}"
+          done < "$errors"
+          exit 1
 
       - name: Stage app-local VC++ runtime
         shell: bash
@@ -75,7 +114,24 @@ jobs:
         shell: bash
         env:
           CI: 'true'
-        run: cargo packager --release --formats nsis --verbose
+        run: |
+          log="$RUNNER_TEMP/packager.log"
+          set -o pipefail
+          if cargo packager --release --formats nsis --verbose 2>&1 | tee "$log"; then
+            exit 0
+          fi
+          # Surface why bundling failed as annotations, which are readable
+          # without downloading the (signed-in only) workflow log. Verbose
+          # output drowns in DEBUG lines, so only keep what reads like a cause.
+          { grep -iE 'error|failed|invalid|mismatch|hash' "$log" | grep -v 'DEBUG' | head -15
+            echo '--- tail ---'
+            tail -5 "$log"
+          } | while IFS= read -r line; do
+            line="${line//'%'/'%25'}"
+            line="${line//$'\r'/''}"
+            echo "::error::${line}"
+          done
+          exit 1
 
       - name: Upload installer .exe
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
@@ -92,3 +148,36 @@ jobs:
           path: target/release/oneclient_app.exe
           if-no-files-found: error
           retention-days: 30
+
+      # Creates the release if it does not exist yet, then attaches (or
+      # replaces) the assets. The portable exe is renamed so it says which
+      # build it is once it is out of the artifact zip.
+      - name: Attach installers to the release
+        if: inputs.release_tag != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          setup=(target/release/*-setup.exe)
+          portable=(target/release/oneclient_app.exe)
+          if [ ${#setup[@]} -eq 0 ] || [ ${#portable[@]} -eq 0 ]; then
+            echo "::error::no installer output to attach"
+            exit 1
+          fi
+          cp "${portable[0]}" "target/release/OneClient-Offline-Windows-x64.exe"
+          # A portable copy needs the CRT DLLs beside the exe; the setup.exe is
+          # only for normal installs, this script is for the zip-less portable use
+          cp distribution/windows/OneClient-Portable.bat "target/release/OneClient-Portable.bat"
+          cp target/crt/*.dll target/release/
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${setup[@]}" target/release/OneClient-Offline-Windows-x64.exe \
+              target/release/OneClient-Portable.bat \
+              --repo "$GITHUB_REPOSITORY" --clobber
+          else
+            gh release create "$TAG" "${setup[@]}" target/release/OneClient-Offline-Windows-x64.exe \
+              target/release/OneClient-Portable.bat \
+              --repo "$GITHUB_REPOSITORY" --title "OneClient Offline $TAG" --generate-notes
+          fi

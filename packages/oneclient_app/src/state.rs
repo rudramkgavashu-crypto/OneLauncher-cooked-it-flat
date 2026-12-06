@@ -31,6 +31,7 @@ pub enum AppChannel {
     ChatPresence,
     Social,
     StorageScan,
+    RustClientDownload,
     Relocation,
     PendingLaunch,
     ReleaseMigration,
@@ -89,6 +90,9 @@ pub struct AppState {
     pub installs: InstallState,
     pub chat: ChatState,
     pub storage_scan: Option<StorageScanProgress>,
+    /// Progress of a Rust client install, keyed by client so two cards cannot
+    /// overwrite each other's bar
+    pub rust_client_download: Option<RustClientDownload>,
     pub relocation: RelocationState,
     pub pending_launch: Option<String>,
     pub pending_share: Option<String>,
@@ -446,6 +450,17 @@ pub struct SettingsState {
 /// as ordinary progress and has no opinion about where it is shown
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LoginProgress {
+    pub label: String,
+    pub current: u64,
+    pub total: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RustClientDownload {
+    /// Which card owns this bar. Carried explicitly: matching it out of the
+    /// label broke once, because the label is the asset file name and
+    /// "Downloading pomme-client-windows-x64.zip" does not contain "Pomme".
+    pub client: oneclient_core::rust_clients::RustClientId,
     pub label: String,
     pub current: u64,
     pub total: u64,

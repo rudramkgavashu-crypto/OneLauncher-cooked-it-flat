@@ -285,6 +285,13 @@ pub fn incomplete(dir: &Path) -> bool {
 }
 
 pub async fn adopt_legacy_dir() -> Result<Option<PathBuf>, String> {
+    // A portable copy or a pinned directory owns its own folder; moving the
+    // user's old launcher data into it (or writing into the user profile from
+    // it) would be a surprise in both directions.
+    if paths::is_overridden() {
+        return Ok(None);
+    }
+
     let (Some(from), Ok(to)) = (paths::legacy_dir(), paths::standard_dir()) else {
         return Ok(None);
     };
@@ -848,6 +855,14 @@ async fn remove_children_except(dir: &Path, keep: &[OsString]) -> Result<(), Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_pinned_directory_is_never_adopted_into() {
+        // Portable mode and the dev harness pin their root; adopting the user's
+        // old launcher folder into it would put someone else's data in there
+        assert!(paths::is_overridden());
+        assert_eq!(adopt_legacy_dir().await, Ok(None));
+    }
 
     #[tokio::test]
     async fn a_shared_folder_nobody_uses_forgets_its_links_too() {

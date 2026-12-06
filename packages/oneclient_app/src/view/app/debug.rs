@@ -13,11 +13,11 @@ use oneclient_net::status::{self, ServiceStatus};
 
 use crate::Actions;
 use crate::components::{
-    Button, Dropdown, Icon, IconType, ScrollArea, TextInput, login_dialog, toggle,
+    Button, Dropdown, Icon, IconType, ScrollArea, TextInput, copy_button, login_dialog, toggle,
 };
 use crate::hooks::{
-    invalidate_auth_queries, settled_or_loading, try_default_account, use_active_cluster_id,
-    use_clusters, use_current_account, use_dispatch,
+    invalidate_auth_queries, java_runtimes, settled_or_loading, try_default_account, use_accounts,
+    use_active_cluster_id, use_clusters, use_current_account, use_dispatch, use_java_runtimes,
 };
 use crate::i18n::{t, tf};
 use crate::notifications::{
@@ -67,6 +67,11 @@ impl Component for Debug {
                                     .color(colors::fg_secondary()),
                             ),
                     )
+                    .child(divider())
+                    .child(section(
+                        "Diagnostics",
+                        vec![Diagnostics.into_element()],
+                    ))
                     .child(divider())
                     .child(section(
                         "Settings",
@@ -1926,6 +1931,148 @@ fn toggle_row(title: &'static str, on: State<bool>) -> Element {
         )
         .child(toggle(on))
         .into_element()
+}
+
+
+/// The "send me the errors" panel.
+///
+/// It exists because a bug report is only as good as the facts in it: this puts
+/// the version, the run mode, the paths and the system in one block that can be
+/// copied and pasted, and points at the log folder for the details.
+#[derive(PartialEq)]
+struct Diagnostics;
+
+impl Component for Diagnostics {
+    fn render(&self) -> impl IntoElement {
+        let dispatch = use_dispatch();
+        let accounts = use_accounts();
+        let clusters = use_clusters();
+        let report = use_state(String::new);
+        let java_query = use_java_runtimes();
+        let java: Vec<String> = java_runtimes(&java_query)
+            .iter()
+            .map(|runtime| {
+                format!(
+                    "Java {} ({}, {}, {})",
+                    runtime.version, runtime.vendor, runtime.major, runtime.os_arch
+                )
+            })
+            .collect();
+
+        // Built on press rather than every render: it reads the database and
+        // the auth store, which does not belong on a render path.
+        let mut report_state = report;
+        let account_lines: Vec<oneclient_core::diagnostics::AccountLine> =
+            settled_or_loading(&accounts)
+            .unwrap_or_default()
+            .iter()
+            .map(|account| oneclient_core::diagnostics::AccountLine {
+                name: account.username.clone(),
+                kind: if account.is_microsoft() {
+                    "microsoft"
+                } else {
+                    "offline"
+                },
+                signed_out: account.signed_out,
+            })
+            .collect();
+        // The folder name, never the display name: a cluster can be called
+        // after a person or a private server, and the report is public
+        let instance_lines: Vec<oneclient_core::diagnostics::InstanceLine> =
+            settled_or_loading(&clusters)
+                .unwrap_or_default()
+                .iter()
+                .map(|cluster| oneclient_core::diagnostics::InstanceLine {
+                    name: cluster.folder_name.clone(),
+                    mc_version: cluster.mc_version.clone(),
+                    loader: cluster.mc_loader.to_string(),
+                })
+                .collect();
+
+        let mut generate = move |_| {
+            let mut input = oneclient_core::diagnostics::ReportInput::new();
+            input.mode = match crate::portable::mode() {
+                crate::portable::Mode::Installed => "installed".to_string(),
+                crate::portable::Mode::Portable(_) => "portable".to_string(),
+                crate::portable::Mode::Fallback { .. } => "portable (fallback)".to_string(),
+            };
+            input.accounts = account_lines.clone();
+            input.instances = instance_lines.clone();
+            input.java = java.clone();
+            report_state.set(input.render());
+        };
+
+        let open_logs = || {
+            if let Ok(dir) = oneclient_common::paths::logs_dir() {
+                crate::platform::open_path(&dir.to_string_lossy());
+            }
+        };
+
+        let text = report.read().clone();
+
+        rect()
+            .vertical()
+            .width(Size::fill())
+            .spacing(10.)
+            .child(
+                label()
+                    .text("Copy this and send it over when something breaks. It carries the launcher version, the run mode, the paths, Java, account types and how many instances exist - no tokens, no Microsoft names, no instance names, no file contents.")
+                    .font_size(text_size(13.))
+                    .color(colors::fg_secondary()),
+            )
+            .child(
+                label()
+                    .text(match crate::portable::mode() {
+                        crate::portable::Mode::Installed => {
+                            "Running as an installed launcher: files are in the user data folder.".to_string()
+                        }
+                        crate::portable::Mode::Portable(root) => {
+                            format!("Running portable: files are kept in {}", root.root.display())
+                        }
+                        crate::portable::Mode::Fallback { wanted, .. } => format!(
+                            "Asked to run portable but {} is not writable, so the user data folder is used instead.",
+                            wanted.display()
+                        ),
+                    })
+                    .font_size(text_size(12.))
+                    .color(colors::fg_secondary()),
+            )
+            .child(
+                rect()
+                    .horizontal()
+                    .width(Size::fill())
+                    .spacing(12.)
+                    .child(
+                        Button::new()
+                            .primary()
+                            .on_press(generate)
+                            .child(Icon::new(IconType::RefreshCcw02).size(16.))
+                            .text("Build report"),
+                    )
+                    .child(copy_button(text, "Report copied", dispatch.clone()))
+                    .child(
+                        Button::new()
+                            .secondary()
+                            .on_press(move |_| open_logs())
+                            .child(Icon::new(IconType::Folder).size(16.))
+                            .text("Open log folder"),
+                    ),
+            )
+            .maybe_child((!report.read().is_empty()).then(|| {
+                rect()
+                    .width(Size::fill())
+                    .padding(12.)
+                    .corner_radius(rounded(8.))
+                    .background(colors::component_bg())
+                    .child(
+                        label()
+                            .text(report.read().clone())
+                            .font_size(text_size(11.))
+                            .color(colors::fg_secondary()),
+                    )
+            }))
+            .into_element()
+    }
 }
 
 fn action_row(dispatch: &Actions, buttons: Vec<(&'static str, IconType)>) -> Element {

@@ -11,6 +11,9 @@ use crate::LauncherResult;
 
 pub mod console;
 
+/// How many past launch logs to keep beside the current one
+const KEEP_LOG_FILES: usize = 10;
+
 /// The launcher's own crates given an explicit directive rather than falling
 /// back to the base level
 const APP_TARGETS: &[&str] = &[
@@ -225,9 +228,17 @@ pub fn init_filtered(filter: impl FnOnce() -> String) -> LauncherResult<()> {
             .append(true)
             .open(&log_path)?;
 
+        // Unbuffered, every traced line was its own write syscall, and on
+        // Windows that is a synchronous trip through the file cache
+        let writer = std::sync::Mutex::new(io::BufWriter::with_capacity(64 * 1024, file));
+
         let file_layer = tracing_subscriber::fmt::layer()
             .with_ansi(false)
-            .with_writer(file);
+            .with_writer(writer);
+
+        // One file per launch with nothing ever removing them adds up to
+        // hundreds of megabytes for anyone who opens the launcher daily
+        prune_old_logs(&logs_dir, KEEP_LOG_FILES);
 
         tracing_subscriber::registry()
             .with(filter)
@@ -255,4 +266,99 @@ pub fn init_filtered(filter: impl FnOnce() -> String) -> LauncherResult<()> {
     );
 
     Ok(())
+}
+
+/// Deletes all but the newest `keep` log files in `dir`.
+///
+/// Best effort on purpose: a log that cannot be deleted because an editor has
+/// it open must never stop the launcher from starting.
+fn prune_old_logs(dir: &std::path::Path, keep: usize) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+
+    let mut logs: Vec<(std::time::SystemTime, std::path::PathBuf)> = entries
+        .flatten()
+        .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "log"))
+        .filter_map(|entry| {
+            let modified = entry.metadata().ok()?.modified().ok()?;
+            Some((modified, entry.path()))
+        })
+        .collect();
+
+    if logs.len() <= keep {
+        return;
+    }
+
+    logs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in logs.split_off(keep) {
+        if let Err(err) = std::fs::remove_file(&path) {
+            tracing::warn!(path = %path.display(), "could not remove an old log: {err}");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Writes the log and sets its modification time `age_secs` in the past.
+    ///
+    /// Written by hand rather than by pulling in `filetime` for one test. Only
+    /// `set_modified` is used, which is stable since Rust 1.75 and needs no
+    /// platform-specific code on Windows.
+    fn log_file(dir: &std::path::Path, name: &str, age_secs: u64) {
+        use std::io::Write;
+
+        let path = dir.join(name);
+        std::fs::File::create(&path)
+            .unwrap()
+            .write_all(b"x")
+            .unwrap();
+
+        let when = std::time::SystemTime::now()
+            .checked_sub(std::time::Duration::from_secs(age_secs))
+            .unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+    }
+
+    #[test]
+    fn keeps_the_newest_logs_and_removes_the_rest() {
+        let dir = std::env::temp_dir().join("oneclient-logs-prune");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        log_file(&dir, "newest.log", 0);
+        log_file(&dir, "middle.log", 60);
+        log_file(&dir, "oldest.log", 600);
+        // Not a log, so never touched
+        std::fs::write(dir.join("settings.json"), b"{}").unwrap();
+
+        prune_old_logs(&dir, 2);
+
+        assert!(dir.join("newest.log").exists());
+        assert!(dir.join("middle.log").exists());
+        assert!(!dir.join("oldest.log").exists(), "the oldest log is gone");
+        assert!(dir.join("settings.json").exists(), "other files are left alone");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pruning_below_the_limit_touches_nothing() {
+        let dir = std::env::temp_dir().join("oneclient-logs-prune-small");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        log_file(&dir, "one.log", 0);
+
+        prune_old_logs(&dir, 10);
+
+        assert!(dir.join("one.log").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

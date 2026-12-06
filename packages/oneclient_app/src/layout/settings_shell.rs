@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use freya::animation::*;
 use freya::prelude::*;
@@ -73,6 +74,7 @@ fn search_index() -> Vec<SearchItem> {
 #[derive(PartialEq, Clone, Copy)]
 pub enum SettingsTab {
     MinecraftSettings,
+    RustClients,
     Accounts,
     LauncherSettings,
     Java,
@@ -88,6 +90,7 @@ impl SettingsTab {
     fn label(self) -> &'static str {
         match self {
             Self::MinecraftSettings => t("oneclient.layout.settings.tab.minecraft"),
+            Self::RustClients => t("oneclient.layout.settings.tab.rust_clients"),
             Self::Accounts => t("oneclient.layout.settings.tab.accounts"),
             Self::LauncherSettings => t("oneclient.layout.settings.tab.launcher"),
             Self::Java => "Java",
@@ -103,6 +106,7 @@ impl SettingsTab {
     fn icon(self) -> IconType {
         match self {
             Self::MinecraftSettings => IconType::Sliders04,
+            Self::RustClients => IconType::Cube01,
             Self::Accounts => IconType::Users01,
             Self::LauncherSettings => IconType::Rocket02,
             Self::Java => IconType::CodeSnippet02,
@@ -118,6 +122,7 @@ impl SettingsTab {
     fn route(self) -> Option<Route> {
         match self {
             Self::MinecraftSettings => Some(Route::SettingsMinecraft {}),
+            Self::RustClients => Some(Route::SettingsRustClients {}),
             Self::Accounts => Some(Route::SettingsAccounts {}),
             Self::LauncherSettings => Some(Route::SettingsLauncher {}),
             Self::Java => Some(Route::SettingsJava {}),
@@ -151,7 +156,11 @@ fn groups() -> [SettingsGroup; 3] {
         },
         SettingsGroup {
             label: t("oneclient.layout.settings.group.game"),
-            tabs: &[SettingsTab::MinecraftSettings, SettingsTab::Accounts],
+            tabs: &[
+                SettingsTab::MinecraftSettings,
+                SettingsTab::RustClients,
+                SettingsTab::Accounts,
+            ],
         },
         SettingsGroup {
             label: t("oneclient.layout.settings.group.about"),
@@ -166,6 +175,7 @@ pub struct SettingsShell;
 fn route_tab(route: &Route) -> SettingsTab {
     match route {
         Route::SettingsMinecraft {} => SettingsTab::MinecraftSettings,
+        Route::SettingsRustClients {} => SettingsTab::RustClients,
         Route::SettingsAccounts {} => SettingsTab::Accounts,
         Route::SettingsLauncher {} => SettingsTab::LauncherSettings,
         Route::SettingsJava {} => SettingsTab::Java,
@@ -469,7 +479,7 @@ fn sidebar(active: SettingsTab, changelog_unread: bool) -> impl IntoElement {
         .child(SidebarInfo::new())
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 struct SidebarInfo {
     kernel_version: String,
     ram_mb: u64,
@@ -477,7 +487,19 @@ struct SidebarInfo {
 }
 
 impl SidebarInfo {
+    /// Gathers the machine facts once.
+    ///
+    /// `System::new_with_specifics` enumerates every CPU and reads memory
+    /// tables; this used to run on every render of every settings page, i.e.
+    /// again and again while the user typed or scrolled. None of these values
+    /// change while the launcher is open except total RAM, which needs a
+    /// reboot to change anyway.
     pub fn new() -> Self {
+        static INFO: OnceLock<SidebarInfo> = OnceLock::new();
+        INFO.get_or_init(Self::gather).clone()
+    }
+
+    fn gather() -> Self {
         let system = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_memory(MemoryRefreshKind::nothing().with_ram())

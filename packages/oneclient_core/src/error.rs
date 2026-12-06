@@ -82,6 +82,27 @@ pub enum LauncherError {
 
     #[error("OneClient exports are not checked for improvements")]
     ShareNotScreened,
+
+    #[error("no Rust-native client build is published for this platform")]
+    UnsupportedRustClientPlatform,
+
+    #[error("no stable release of this Rust-native client could be found")]
+    NoRustClientRelease,
+
+    #[error("could not read the release list (HTTP {status})")]
+    RustClientReleaseFetch { status: u16 },
+
+    #[error("could not read the release list: {reason}")]
+    RustClientReleaseParse { reason: String },
+
+    #[error("the release does not publish a checksum for this download, so it cannot be verified")]
+    RustClientChecksumMissing,
+
+    #[error("the download did not match the published checksum and was discarded")]
+    RustClientChecksumMismatch,
+
+    #[error("the archive did not contain {expected} as expected")]
+    RustClientArchiveLayout { expected: String },
 }
 
 impl LauncherError {

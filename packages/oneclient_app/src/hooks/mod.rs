@@ -67,7 +67,8 @@ pub use queries::{
     RefreshAccountKeys, RemoveAccountKeys, ScreenshotAction, SetDefaultAccountKeys, StorageAction,
     StorageActionMutation, StorageReportQuery, TermsQuery, UploadLogKeys, UploadLogMutation,
     UseDiscardLeftovers, UseLogAction, UseRefreshAccount, UseRemoveAccount, UseScreenshotAction,
-    UseSetDefaultAccount, UseStorageAction, UseUploadLog, VERSIONS_PAGE_SIZE,
+    AddOfflineAccountForm, AddOfflineAccountIntent, UseSetDefaultAccount, UseStorageAction,
+    UseUploadLog, VERSIONS_PAGE_SIZE, add_offline_account_form,
     available_bundles, bundle_overrides_map, bundles_with_status_items,
     category_list, changelog_entries, changelog_error, changelog_is_loading, cluster_art_url,
     cluster_content_items, content_type_for_slug, disable_warnings, game_versions,
@@ -76,9 +77,10 @@ pub use queries::{
     invalidate_leftovers_queries, invalidate_logs_queries, invalidate_profile_queries,
     invalidate_screenshots_queries, invalidate_storage_queries, java_majors, java_runtimes,
     latest_changelog_version, loaded_image, loader_versions, login_code_already_handled,
-    migration_detection, modpack_sources_map, mutation_error, mutation_is_pending,
-    mutation_is_running, mutation_ok, onboarding_bundles_items, package_meta_batch,
-    package_updates, pick_version_metadata, project_detail, project_web_urls, provider_versions,
+    migration_detection, modpack_sources_map, mutation_err_text, mutation_error,
+    mutation_is_pending, mutation_is_running, mutation_ok, onboarding_bundles_items,
+    package_meta_batch, package_updates, pick_version_metadata, project_detail, project_web_urls,
+    provider_versions,
     query_error, query_is_busy, query_is_loading, refresh_version_art_gallery,
     reset_login_code_dedup, resolve_art_url, search_items, search_pending, search_total,
     settled_or_loading, stale_hashes, terms_document, terms_error, terms_is_loading, try_account,
@@ -96,9 +98,10 @@ pub use queries::{
     use_imported_modpacks, use_is_migration_source,
     use_java_majors, use_java_runtimes, use_leftovers, use_loader_versions, use_local_image,
     use_log_action, use_log_content, use_migratable_routes, use_migration, use_modpack_sources,
-    use_mods_folder_sync, use_named_profiles, use_onboarding_bundles, use_package_categories,
-    use_package_meta_batch, use_package_project, use_package_search, use_package_updates,
-    use_package_versions_when, use_packs_folder_watch, use_player_profile, use_player_skin,
+    use_mods_folder_sync, use_mutation_ok, use_named_profiles, use_onboarding_bundles,
+    use_package_categories, use_package_meta_batch, use_package_project, use_package_search,
+    use_package_updates, use_package_versions_when, use_packs_folder_watch, use_player_profile,
+    use_player_skin,
     use_project_web_urls,
     use_provider_versions, use_refresh_account, use_refresh_all_accounts, use_remove_account,
     use_screenshot_action, use_screenshot_folder_watch, use_set_default_account, use_shadowed_mods,
@@ -328,6 +331,13 @@ pub fn use_chat_friend_request() -> crate::chat::FriendRequestStatus {
 
 pub fn use_chat_self_status() -> oneclient_polyplus::PlayerStatus {
     use_radio(AppChannel::Chat).read().chat.self_status
+}
+
+pub fn use_rust_client_download() -> Option<crate::state::RustClientDownload> {
+    use_radio(AppChannel::RustClientDownload)
+        .read()
+        .rust_client_download
+        .clone()
 }
 
 pub fn use_storage_scan_progress() -> Option<StorageScanProgress> {

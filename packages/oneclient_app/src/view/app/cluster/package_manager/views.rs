@@ -67,21 +67,25 @@ impl SortMode {
         }
     }
 
+    /// `_by_cached_key` rather than `_by_key`: the key is a lowercase copy of
+    /// the name, and `_by_key` re-runs the closure on every comparison, so an
+    /// `n log n` sort allocated `n log n` strings. Caching makes it `n`. The
+    /// ordering is identical, the work is not.
     pub(super) fn sort(self, rows: &mut [PackageEntry]) {
         let title = |p: &PackageEntry| p.name.to_lowercase();
 
         match self {
-            SortMode::NameDesc => rows.sort_by_key(|p| std::cmp::Reverse(title(p))),
+            SortMode::NameDesc => rows.sort_by_cached_key(|p| std::cmp::Reverse(title(p))),
             SortMode::SizeAsc => rows.sort_by_key(|p| p.size),
             SortMode::SizeDesc => rows.sort_by_key(|p| std::cmp::Reverse(p.size)),
             // Undated rows (not installed, or added before dates were kept) sink to the bottom
             SortMode::AddedDesc => {
-                rows.sort_by_key(|p| (std::cmp::Reverse(p.added_at.clone()), title(p)))
+                rows.sort_by_cached_key(|p| (std::cmp::Reverse(p.added_at.clone()), title(p)))
             }
             SortMode::UpdatedDesc => {
-                rows.sort_by_key(|p| (std::cmp::Reverse(p.published_at.clone()), title(p)))
+                rows.sort_by_cached_key(|p| (std::cmp::Reverse(p.published_at.clone()), title(p)))
             }
-            _ => rows.sort_by_key(title),
+            SortMode::NameAsc => rows.sort_by_cached_key(title),
         }
     }
 }

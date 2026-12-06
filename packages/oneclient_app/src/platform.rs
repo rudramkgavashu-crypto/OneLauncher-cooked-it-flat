@@ -182,6 +182,19 @@ pub fn open_path(path: &str) {
     open_target(path);
 }
 
+/// Starts an installed Rust-native client the way a shortcut would.
+///
+/// Separate from [`open_path`] because these are executables, not documents:
+/// handing them to the shell would let file associations decide, and a client
+/// that caches state wants its own folder as the working directory.
+pub fn launch_executable(path: std::path::PathBuf) -> std::io::Result<()> {
+    let mut command = std::process::Command::new(&path);
+    if let Some(dir) = path.parent() {
+        command.current_dir(dir);
+    }
+    command.spawn().map(drop)
+}
+
 pub fn reveal_file(path: std::path::PathBuf) {
     std::thread::spawn(move || {
         if let Err(err) = select_in_file_manager(&path) {

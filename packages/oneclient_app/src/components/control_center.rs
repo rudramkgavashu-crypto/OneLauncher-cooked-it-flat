@@ -1,4 +1,5 @@
 use freya::{prelude::*, router::RouterContext};
+use oneclient_auth::MinecraftAccount;
 
 use crate::{
     Route,
@@ -7,9 +8,9 @@ use crate::{
         use_popup_intro,
     },
     hooks::{
-        RemoveAccountKeys, query_error, query_is_loading, try_accounts, try_default_account,
-        use_accounts, use_control_center_open, use_current_account, use_dispatch,
-        use_remove_account, use_settings_snapshot,
+        RemoveAccountKeys, query_error, query_is_loading, try_default_account,
+        use_control_center_open, use_current_account, use_dispatch, use_remove_account,
+        use_settings_snapshot,
     },
     i18n::{t, tf},
     theme::{colors, counterpart, rounded, system_aware, text_size},
@@ -60,6 +61,11 @@ impl Component for ControlPanel {
                         target: Route::Stats {},
                     })
                     .child(NavRow {
+                        icon: IconType::Cube01,
+                        row_label: t("oneclient.components.control_center.rust_clients"),
+                        target: Route::SettingsRustClients {},
+                    })
+                    .child(NavRow {
                         icon: IconType::Settings02,
                         row_label: t("oneclient.components.control_center.settings"),
                         target: Route::SettingsLauncher {},
@@ -89,22 +95,14 @@ struct AccountHeader;
 impl Component for AccountHeader {
     fn render(&self) -> impl IntoElement {
         let current = use_current_account();
-        let accounts_query = use_accounts();
         let dispatch = use_dispatch();
         let mut hovered = use_state(|| false);
 
-        let loading = query_is_loading(&current);
-        let unusable = query_error(&current).is_some();
-        let account = try_default_account(&current).or_else(|| {
-            unusable
-                .then(|| {
-                    try_accounts(&accounts_query)
-                        .unwrap_or_default()
-                        .into_iter()
-                        .next()
-                })
-                .flatten()
-        });
+        // An errored read is treated as still loading rather than as "no
+        // account": every account, offline included, is usable now, so a query
+        // failure must never turn into a sign-in prompt.
+        let loading = query_is_loading(&current) || query_error(&current).is_some();
+        let account = try_default_account(&current);
 
         let uuid = account
             .as_ref()
@@ -115,30 +113,35 @@ impl Component for AccountHeader {
             None if loading => t("oneclient.components.control_center.loading").to_string(),
             None => t("oneclient.components.control_center.not_signed_in").to_string(),
         };
-        let subtitle = match (account.as_ref(), unusable) {
-            (_, true) => t("oneclient.components.control_center.microsoft_required"),
-            (Some(account), false) if account.is_microsoft() => {
+        let subtitle = match account.as_ref() {
+            Some(account) if account.needs_sign_in() => {
+                t("oneclient.components.control_center.signed_out")
+            }
+            Some(account) if account.is_microsoft() => {
                 t("oneclient.components.control_center.microsoft_account")
             }
-            (Some(_), false) => t("oneclient.components.control_center.offline_account"),
-            (None, false) if loading => t("oneclient.components.control_center.checking_accounts"),
-            (None, false) => t("oneclient.components.control_center.no_account"),
+            Some(_) => t("oneclient.components.control_center.offline_account"),
+            None if loading => t("oneclient.components.control_center.checking_accounts"),
+            None => t("oneclient.components.control_center.no_account"),
         };
-        let subtitle_color = if unusable {
+        let subtitle_color = if account.as_ref().is_some_and(MinecraftAccount::needs_sign_in) {
             colors::danger()
         } else {
             colors::fg_secondary()
         };
 
-        let signed_out = account.is_none() && !loading;
-        let action_label = if signed_out {
+        // A signed-out entry is still a listed account, so it opens the switcher
+        // rather than pretending there is nobody to switch to
+        let no_account = account.is_none() && !loading;
+        let signed_out = account.as_ref().is_some_and(MinecraftAccount::needs_sign_in);
+        let action_label = if no_account || signed_out {
             t("oneclient.components.control_center.sign_in")
         } else {
             t("oneclient.components.control_center.switch")
         };
         let open_switcher = move |_| {
             dispatch.close_control_center();
-            if signed_out {
+            if no_account {
                 let _ = RouterContext::get().push(Route::SettingsAccounts {});
             } else {
                 dispatch.open_account_switcher();

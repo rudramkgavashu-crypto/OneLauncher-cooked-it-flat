@@ -2,6 +2,7 @@
 
 #[cfg(debug_assertions)]
 pub mod dev;
+pub mod diagnostics;
 
 pub mod bisect;
 pub mod changelog;
@@ -14,8 +15,10 @@ mod java_store;
 pub mod logger;
 pub mod migration;
 pub mod recovery;
+pub mod portable;
 pub mod relocate;
 pub mod reporting;
+pub mod rust_clients;
 pub mod settings;
 pub mod sharing;
 pub mod simulate;
