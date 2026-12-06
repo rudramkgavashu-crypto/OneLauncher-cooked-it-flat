@@ -233,6 +233,7 @@ impl EventPump {
                     }));
                 }
                 Event::Progress(ProgressEvent::Update {
+                    id,
                     ref label,
                     current,
                     total,
