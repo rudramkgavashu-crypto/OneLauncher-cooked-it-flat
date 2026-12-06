@@ -178,8 +178,55 @@ impl App for OneClientApp {
     }
 }
 
+/// Where a portable copy keeps its files, if it is running as one.
+///
+/// A bare `--portable` means "beside the executable". A relative directory is
+/// resolved against the working directory, which is what a shortcut or a shell
+/// expects, and an absolute one is used as given.
+fn portable_root(cli: &cli::Cli) -> Option<oneclient_core::portable::PortableRoot> {
+    let exe = std::env::current_exe().ok()?;
+    let flag = cli.portable.as_ref().map(|dir| {
+        if dir.as_os_str() == "." {
+            // Bare `--portable`: beside the executable
+            exe.parent()
+                .unwrap_or_else(|| std::path::Path::new("."))
+                .join(oneclient_core::portable::DATA_FOLDER)
+        } else {
+            dir.clone()
+        }
+    });
+    oneclient_core::portable::resolve(&exe, flag.as_deref())
+}
+
 fn main() {
     let cli = cli::parse();
+
+    // Resolved before anything reads a path: a portable copy must never inherit
+    // the data folder of an installed launcher on the same machine.
+    match portable_root(&cli) {
+        Some(root) if oneclient_core::portable::is_writable(&root.root) => {
+            tracing::info!(
+                path = %root.root.display(),
+                source = ?root.source,
+                "running portable"
+            );
+            oneclient_common::paths::set_launcher_dir(root.root.clone());
+            oneclient_app::portable::set(oneclient_app::portable::Mode::Portable(root));
+        }
+        // Read-only media (a mounted ISO, a locked stick, Program Files) would
+        // fail on the first write much later; fall back and say why.
+        Some(root) => {
+            tracing::error!(
+                path = %root.root.display(),
+                "portable folder is not writable; staying on the standard data directory"
+            );
+            oneclient_app::portable::set(oneclient_app::portable::Mode::Fallback {
+                wanted: root.root,
+                source: root.source,
+            });
+        }
+        None => oneclient_app::portable::set(oneclient_app::portable::Mode::Installed),
+    }
 
     let mut builder = Builder::new_multi_thread();
     builder.enable_all().max_blocking_threads(64);

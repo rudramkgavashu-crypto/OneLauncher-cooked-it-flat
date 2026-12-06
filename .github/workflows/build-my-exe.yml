@@ -168,10 +168,16 @@ jobs:
             exit 1
           fi
           cp "${portable[0]}" "target/release/OneClient-Offline-Windows-x64.exe"
+          # A portable copy needs the CRT DLLs beside the exe; the setup.exe is
+          # only for normal installs, this script is for the zip-less portable use
+          cp distribution/windows/OneClient-Portable.bat "target/release/OneClient-Portable.bat"
+          cp target/crt/*.dll target/release/
           if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release upload "$TAG" "${setup[@]}" target/release/OneClient-Offline-Windows-x64.exe \
+              target/release/OneClient-Portable.bat \
               --repo "$GITHUB_REPOSITORY" --clobber
           else
             gh release create "$TAG" "${setup[@]}" target/release/OneClient-Offline-Windows-x64.exe \
+              target/release/OneClient-Portable.bat \
               --repo "$GITHUB_REPOSITORY" --title "OneClient Offline $TAG" --generate-notes
           fi

@@ -1,9 +1,13 @@
+use std::path::PathBuf;
+
 use crate::protocol::launch_folder;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct Cli {
     pub launch: Option<String>,
     pub share: Option<String>,
+    /// `--portable[=DIR]`: keep every file next to the executable (or in DIR)
+    pub portable: Option<PathBuf>,
 }
 
 impl Cli {
@@ -20,6 +24,12 @@ impl Cli {
                 cli.share = share_code(value);
             } else if arg == "--share" {
                 cli.share = args.next().as_deref().and_then(share_code);
+            } else if arg == "--portable" {
+                // Bare flag means "next to the executable", which is resolved
+                // later once the exe path is known
+                cli.portable = Some(PathBuf::from("."));
+            } else if let Some(value) = arg.strip_prefix("--portable=") {
+                cli.portable = Some(PathBuf::from(value));
             } else if let Some(folder) = crate::protocol::parse_launch_url(&arg) {
                 cli.launch = Some(folder);
             } else if let Some(code) = crate::protocol::parse_share_url(&arg) {
@@ -51,6 +61,16 @@ mod tests {
     #[test]
     fn no_arguments_is_an_ordinary_start() {
         assert_eq!(parse(&[]).launch, None);
+    }
+
+    #[test]
+    fn portable_is_opt_in_and_takes_a_directory() {
+        assert_eq!(parse(&[]).portable, None);
+        assert_eq!(parse(&["--portable"]).portable, Some(PathBuf::from(".")));
+        assert_eq!(
+            parse(&["--portable=D:/stick/data"]).portable,
+            Some(PathBuf::from("D:/stick/data"))
+        );
     }
 
     #[test]
