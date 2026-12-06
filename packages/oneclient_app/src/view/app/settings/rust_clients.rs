@@ -115,8 +115,8 @@ impl Component for SettingsRustClients {
             // Only the card being downloaded shows a bar
             let progress = download
                 .as_ref()
-                .filter(|progress| progress.label.contains(client.name))
-                .map(|progress| (progress.current, progress.total));
+                .filter(|download| download.label.contains(client.name))
+                .map(|download| (download.current, download.total));
 
             page = page.child(client_card(
                 client,

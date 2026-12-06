@@ -22,5 +22,6 @@ real labels break — but the typeface is DejaVu Sans, not the app's Poppins.
 |---|---|
 | `rust-clients-dark-available.png` | Pomme installable, Horizon links out |
 | `rust-clients-dark-installed.png` | Pomme installed with an update, "Show in folder" |
+| `rust-clients-dark-downloading.png` | mid-install: progress bar with "Downloading 13 MB of 31 MB" |
 
-Regenerate with `python3 ui-preview/render.py available` (or `installed`).
+Regenerate with `python3 ui-preview/render.py available` (also `installed`, `downloading`).

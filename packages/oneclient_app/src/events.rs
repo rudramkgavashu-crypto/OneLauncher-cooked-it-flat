@@ -240,7 +240,6 @@ impl EventPump {
                 }) if id == oneclient_core::rust_clients::DOWNLOAD_PROGRESS => {
                     // Cleared at 100% rather than left sitting full
                     rust_download = Some((current < total).then(|| RustClientDownload {
-                        client: label.clone(),
                         label: label.clone(),
                         current,
                         total,

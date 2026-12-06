@@ -457,7 +457,6 @@ pub struct LoginProgress {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RustClientDownload {
-    pub client: String,
     pub label: String,
     pub current: u64,
     pub total: u64,

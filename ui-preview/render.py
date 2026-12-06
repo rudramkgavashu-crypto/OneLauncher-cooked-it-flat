@@ -226,12 +226,25 @@ INSTALLED = [
     PENDING[1],
 ]
 
-CARDS = INSTALLED if VARIANT == "installed" else PENDING
+DOWNLOADING = [
+    dict(name="Pomme", status="0.2.13 ready  ·  31 MB", dot=BRAND,
+         desc=("A Rust Minecraft client that can join 1.20 to 26.3 servers. "
+               "Downloads are checked against the checksums the project publishes."),
+         meta="GPL-3.0  ·  1.20 - 26.3", action="Installing...", kind="primary",
+         progress=(0.42, "Downloading 13 MB of 31 MB")),
+    PENDING[1],
+]
+
+CARDS = {"installed": INSTALLED, "downloading": DOWNLOADING}.get(VARIANT, PENDING)
+# the downloading card is taller: meta line + 20px bar block
+PAD = 20 if VARIANT == "downloading" else 0
 
 for c in CARDS:
     desc_w = CONTENT_W - 32 - 150 - 12 - 150
     lines = wrap(c["desc"], 12, desc_w)
     card_h = 16 + 20 + 4 + len(lines) * 16 + 3 + 14 + 16
+    if c.get("progress"):
+        card_h += 20
     rect(CONTENT_X, py, CONTENT_W, card_h, ELEVATED, r=12)
 
     ry = py + 16 + 10
@@ -261,6 +274,14 @@ for c in CARDS:
     icon("download-01" if c["kind"] == "primary" else "link-external-01",
          bx + 12, by + 8, 14, fg)
     text(bx + 12 + 14 + 6, by + 15, label, 14, fg, anchor="lm")
+
+    if c.get("progress"):
+        frac, caption = c["progress"]
+        bar_y = dy + 20
+        rect(CONTENT_X + 16, bar_y, CONTENT_W - 32, 4, CARD, r=2)
+        rect(CONTENT_X + 16, bar_y, (CONTENT_W - 32) * frac, 4, BRAND, r=2)
+        text(CONTENT_X + 16, bar_y + 8, caption, 11, TEXT2)
+        card_h += 20
 
     if c.get("folder"):
         fy = py + card_h + 4
