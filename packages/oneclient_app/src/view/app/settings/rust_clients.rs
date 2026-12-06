@@ -217,10 +217,14 @@ fn client_card(
 
     let action: Element = if client.installable() {
         let installing = *busy.read() == Some(client.id);
+        // A current install has nothing to do, so the button says so rather
+        // than offering a reinstall that would only re-download the same build
         let label = if installing {
             t("oneclient.settings.rust_clients.action.installing")
         } else if outdated {
             t("oneclient.settings.rust_clients.action.update")
+        } else if installed {
+            t("oneclient.settings.rust_clients.action.installed")
         } else {
             t("oneclient.settings.rust_clients.action.install")
         };
@@ -271,6 +275,8 @@ fn client_card(
             .on_press(start)
             .child(Icon::new(if installing {
                 IconType::Loading02
+            } else if installed && !outdated {
+                IconType::CheckCircle
             } else {
                 IconType::Download01
             })

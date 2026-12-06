@@ -2411,6 +2411,7 @@
   "oneclient.settings.reset.at_default": "Already at the default",
   "oneclient.settings.reset.to_default": "Reset to default",
   "oneclient.settings.rust_clients.action.install": "Install",
+  "oneclient.settings.rust_clients.action.installed": "Installed",
   "oneclient.settings.rust_clients.action.installing": "Installing...",
   "oneclient.settings.rust_clients.action.open_site": "Open website",
   "oneclient.settings.rust_clients.action.show_folder": "Show in folder",
