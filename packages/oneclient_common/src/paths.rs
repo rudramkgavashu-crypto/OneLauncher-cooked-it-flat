@@ -30,6 +30,17 @@ pub fn set_data_dir(dir: PathBuf) {
     let _ = DATA_DIR_OVERRIDE.set(dir);
 }
 
+/// Whether the launcher directory was pinned by the caller (portable mode, the
+/// dev harness, tests) rather than discovered.
+///
+/// Migration code asks this before looking at the user's own folders: an
+/// explicitly chosen root must never be "adopted" into, or moved out of, a
+/// folder the user did not choose for this run.
+#[must_use]
+pub fn is_overridden() -> bool {
+    CONFIG_DIR_OVERRIDE.get().is_some() || DATA_DIR_OVERRIDE.get().is_some()
+}
+
 fn organization_dir() -> PathsResult<PathBuf> {
     BaseDirs::new()
         .map(|dirs| dirs.data_dir().join(ORGANIZATION))

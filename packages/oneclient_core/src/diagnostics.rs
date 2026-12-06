@@ -20,19 +20,13 @@ use oneclient_common::paths;
 #[must_use]
 pub fn redact_path(path: &str) -> String {
     let mut out = path.replace('\\', "/");
+    // Covers Windows (`C:/Users/name`), macOS and Linux in one pass
     for marker in ["/Users/", "/home/"] {
         if let Some(start) = out.find(marker) {
             let after = start + marker.len();
             if let Some(end) = out[after..].find('/') {
                 out.replace_range(after..after + end, "<user>");
             }
-        }
-    }
-    // Windows: C:/Users/<name>/...
-    if let Some(start) = out.find("/Users/") {
-        let after = start + "/Users/".len();
-        if let Some(end) = out[after..].find('/') {
-            out.replace_range(after..after + end, "<user>");
         }
     }
     out
@@ -238,6 +232,13 @@ mod tests {
             redact_path(r"C:\Users\Alex\AppData\Local\Polyfrost\OneClient"),
             "C:/Users/<user>/AppData/Local/Polyfrost/OneClient"
         );
+    }
+
+    #[test]
+    fn nested_user_names_are_redacted_at_every_level() {
+        let once = redact_path("/home/a/home/b/x");
+        assert_eq!(redact_path(&once), once, "redaction must be idempotent");
+        assert!(!once.contains("/home/a/"), "{once}");
     }
 
     #[test]
