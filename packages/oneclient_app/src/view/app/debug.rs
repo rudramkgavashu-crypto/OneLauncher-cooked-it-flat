@@ -1962,8 +1962,9 @@ impl Component for Diagnostics {
         // Built on press rather than every render: it reads the database and
         // the auth store, which does not belong on a render path.
         let mut report_state = report;
-        let account_lines: Vec<oneclient_core::diagnostics::AccountLine> = accounts
-            .read()
+        let account_lines: Vec<oneclient_core::diagnostics::AccountLine> =
+            settled_or_loading(&accounts)
+            .unwrap_or_default()
             .iter()
             .map(|account| oneclient_core::diagnostics::AccountLine {
                 name: account.username.clone(),

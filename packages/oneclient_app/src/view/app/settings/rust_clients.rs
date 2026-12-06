@@ -231,7 +231,7 @@ fn client_card(
 
         let loading = matches!(lookup, Lookup::Loading);
         let mut busy = busy;
-        let mut dispatch = dispatch;
+        let dispatch = dispatch;
         let id = client.id;
         let start = move |_| {
             if *busy.peek() == Some(id) {
