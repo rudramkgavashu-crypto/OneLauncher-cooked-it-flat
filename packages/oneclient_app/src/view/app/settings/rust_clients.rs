@@ -133,7 +133,7 @@ impl Component for SettingsRustClients {
 
 async fn load(client: RustClientId) -> Lookup {
     let Ok(state) = launcher::state() else {
-        return Lookup::Failed(t("oneclient.common.unknown_error"));
+        return Lookup::Failed(t("oneclient.common.unknown_error").to_string());
     };
     match rust_clients::status(&state.services.requester, client).await {
         Ok(state) => Lookup::Ready(state),
