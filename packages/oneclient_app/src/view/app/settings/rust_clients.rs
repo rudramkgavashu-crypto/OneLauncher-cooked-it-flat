@@ -271,6 +271,7 @@ fn client_card(
             }
             busy.set(Some(id));
             let dispatch = dispatch.clone();
+            let reload_after_install = reload_after_install.clone();
             spawn(async move {
                 let result = match launcher::state() {
                     Ok(state) => {
