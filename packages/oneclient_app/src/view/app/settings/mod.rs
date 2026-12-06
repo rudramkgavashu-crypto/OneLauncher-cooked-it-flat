@@ -9,6 +9,7 @@ mod java;
 mod language;
 mod launcher;
 mod minecraft;
+mod rust_clients;
 mod storage;
 mod theme_editor;
 
@@ -23,6 +24,7 @@ pub use java::SettingsJava;
 pub use language::SettingsLanguage;
 pub use launcher::SettingsLauncher;
 pub use minecraft::SettingsMinecraft;
+pub use rust_clients::SettingsRustClients;
 pub use storage::SettingsStorage;
 pub use theme_editor::SettingsThemeEditor;
 

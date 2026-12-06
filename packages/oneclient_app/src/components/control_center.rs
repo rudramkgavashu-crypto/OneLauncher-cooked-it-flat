@@ -61,6 +61,11 @@ impl Component for ControlPanel {
                         target: Route::Stats {},
                     })
                     .child(NavRow {
+                        icon: IconType::Cube01,
+                        row_label: t("oneclient.components.control_center.rust_clients"),
+                        target: Route::SettingsRustClients {},
+                    })
+                    .child(NavRow {
                         icon: IconType::Settings02,
                         row_label: t("oneclient.components.control_center.settings"),
                         target: Route::SettingsLauncher {},

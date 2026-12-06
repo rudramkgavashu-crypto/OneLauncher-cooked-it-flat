@@ -1,0 +1,588 @@
+//! The Rust-native Minecraft clients, offered next to Java instances.
+//!
+//! These are separate projects with their own launchers and licensing, so the
+//! launcher does not ship them: this module only knows where their downloads
+//! live, verifies a download against the checksums the project publishes, and
+//! hands the user a way to start what they installed.
+//!
+//! Adding a client is a data change, not a code change - see [`CLIENTS`].
+//!
+//! Licensing: Pomme publishes a `sha256sums.txt` per release and is GPL-3.0, so
+//! its binaries can be fetched and verified here. Horizon ("Minecraft Rust
+//! Edition") only distributes from its own mirror with GitHub downloads
+//! disabled, so it is linked to, never downloaded on the user's behalf.
+
+use std::path::PathBuf;
+
+use oneclient_common::paths;
+use oneclient_net::HttpRequest;
+use oneclient_net::{ResponseNotifyOptions, ResponseOptions};
+
+use crate::{LauncherError, LauncherResult};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RustClientId {
+    Pomme,
+    Horizon,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hosting {
+    /// The project publishes builds on GitHub releases, with checksums.
+    GithubReleases,
+    /// The project only serves its own launcher from its own site.
+    ProjectMirror,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    WindowsX64,
+    MacosArm64,
+    LinuxX64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RustClient {
+    pub id: RustClientId,
+    pub name: &'static str,
+    pub homepage: &'static str,
+    pub source: &'static str,
+    pub license: &'static str,
+    /// What the project runs on, shown as-is so the cards do not need i18n keys
+    pub target: &'static str,
+}
+
+pub const CLIENTS: &[RustClient] = &[
+    RustClient {
+        id: RustClientId::Pomme,
+        name: "Pomme",
+        homepage: "https://pomme.rs",
+        source: "https://github.com/PommeMC/Client",
+        license: "GPL-3.0",
+        target: "1.20 - 26.3",
+    },
+    RustClient {
+        id: RustClientId::Horizon,
+        name: "Horizon",
+        homepage: "https://playhorizon.dev",
+        source: "https://playhorizon.dev",
+        license: "LGPL-3.0",
+        target: "26.3",
+    },
+];
+
+const POMME_RELEASES: &str = "https://api.github.com/repos/PommeMC/Client/releases?per_page=30";
+const POMME_DOWNLOAD_ROOT: &str = "https://github.com/PommeMC/Client/releases/download";
+const SUMS_FILE: &str = "sha256sums.txt";
+
+impl RustClient {
+    #[must_use]
+    pub fn hosting(self) -> Hosting {
+        match self.id {
+            RustClientId::Pomme => Hosting::GithubReleases,
+            RustClientId::Horizon => Hosting::ProjectMirror,
+        }
+    }
+
+    /// Whether the launcher can fetch and verify a build itself. Horizon can
+    /// only be linked to; pretending otherwise would mean an unverified
+    /// download from a third-party mirror.
+    #[must_use]
+    pub fn installable(self) -> bool {
+        self.hosting() == Hosting::GithubReleases
+    }
+}
+
+/// The build this machine can actually run. `None` on targets no Rust client
+/// publishes (Windows ARM, 32-bit, ARM Linux), so the UI can hide the section
+/// instead of offering a download that cannot start.
+#[must_use]
+pub fn supported_platform() -> Option<Platform> {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "x86_64") => Some(Platform::WindowsX64),
+        ("macos", "aarch64") => Some(Platform::MacosArm64),
+        ("linux", "x86_64") => Some(Platform::LinuxX64),
+        _ => None,
+    }
+}
+
+/// Asset name for one client on one platform, if it publishes one.
+#[must_use]
+pub fn asset_name(client: RustClientId, platform: Platform) -> Option<&'static str> {
+    match (client, platform) {
+        (RustClientId::Pomme, Platform::WindowsX64) => Some("pomme-client-windows-x64.zip"),
+        (RustClientId::Pomme, Platform::MacosArm64) => Some("pomme-client-macos-arm64.zip"),
+        (RustClientId::Pomme, Platform::LinuxX64) => Some("pomme-client-linux-x64-gnu.zip"),
+        (RustClientId::Horizon, _) => None,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ReleaseAsset {
+    pub name: String,
+    pub browser_download_url: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct Release {
+    pub tag_name: String,
+    pub published_at: Option<String>,
+    pub assets: Vec<ReleaseAsset>,
+}
+
+impl Release {
+    fn asset(&self, name: &str) -> Option<&ReleaseAsset> {
+        self.assets.iter().find(|asset| asset.name == name)
+    }
+}
+
+/// Whether it is safe and useful to install `client` from `release` on this
+/// machine. Returns the asset to download.
+pub fn installable_asset(
+    client: RustClientId,
+    release: &Release,
+    platform: Platform,
+) -> Option<&ReleaseAsset> {
+    if !CLIENTS
+        .iter()
+        .find(|entry| entry.id == client)
+        .is_some_and(|entry| entry.installable())
+    {
+        return None;
+    }
+    release.asset(asset_name(client, platform)?)
+}
+
+/// Pomme tags stable builds `client-vX.Y.Z+M.m` and nightlies `nightly`.
+/// Nightlies are skipped on purpose: they are the project's own moving target.
+pub fn is_stable_release(release: &Release) -> bool {
+    release.tag_name.starts_with("client-v") && release.asset(SUMS_FILE).is_some()
+}
+
+#[must_use]
+pub fn latest_stable<'a>(releases: &'a [Release]) -> Option<&'a Release> {
+    releases.iter().filter(|release| is_stable_release(release)).max_by(|a, b| {
+        // GitHub returns newest first, but ordering explicitly means a cached or
+        // re-ordered response cannot silently pick an older build
+        a.published_at.cmp(&b.published_at)
+    })
+}
+
+/// Picks the checksum for `asset_name` out of a `sha256sums.txt` body.
+/// Lines are `<hex>  <name>`, as `sha256sum` writes them.
+#[must_use]
+pub fn checksum_for(sums: &str, asset_name: &str) -> Option<polyio::Checksum> {
+    sums.lines().find_map(|line| {
+        let mut parts = line.split_whitespace();
+        let hex = parts.next()?;
+        // Some tools prefix the name with '*'
+        let name = parts.next()?.trim_start_matches('*');
+        if name != asset_name {
+            return None;
+        }
+        // A line like `n/a  file.zip` is not a checksum; treating it as one
+        // would fail every download instead of reporting it as unverifiable
+        let checksum = polyio::Checksum::sha256(hex);
+        checksum.is_well_formed().then_some(checksum)
+    })
+}
+
+#[must_use]
+pub fn download_url(tag: &str, asset_name: &str) -> String {
+    format!("{POMME_DOWNLOAD_ROOT}/{tag}/{asset_name}")
+}
+
+/// Where a client's binaries are unpacked. Kept under the launcher's data dir
+/// so uninstalling the launcher removes them too.
+pub fn install_dir(client: RustClientId) -> LauncherResult<PathBuf> {
+    let dir = match client {
+        RustClientId::Pomme => "pomme",
+        RustClientId::Horizon => "horizon",
+    };
+    Ok(paths::data_dir()?.join("rust-clients").join(dir))
+}
+
+/// The executable to start once the archive is unpacked.
+#[must_use]
+pub fn executable_name(platform: Platform) -> &'static str {
+    match platform {
+        Platform::WindowsX64 => "pomme-client.exe",
+        Platform::MacosArm64 | Platform::LinuxX64 => "pomme-client",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstalledClient {
+    pub client: RustClientId,
+    pub path: PathBuf,
+    pub tag: String,
+}
+
+/// A marker file lets an install be reported (and updated) without guessing
+/// from the executable alone.
+const INSTALL_FILE: &str = "installed.json";
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+struct InstalledMarker {
+    tag: String,
+}
+
+pub async fn installed(client: RustClientId, platform: Platform) -> Option<InstalledClient> {
+    let dir = install_dir(client).ok()?;
+    let exe = dir.join(executable_name(platform));
+    if !exe.is_file() {
+        return None;
+    }
+    let tag = polyio::read_json::<InstalledMarker>(&dir.join(INSTALL_FILE))
+        .await
+        .map(|marker| marker.tag)
+        .unwrap_or_else(|_| "unknown".to_string());
+    Some(InstalledClient {
+        client,
+        path: exe,
+        tag,
+    })
+}
+
+/// Reads the newest stable release for a client. Free function rather than a
+/// method on the launcher state so the UI can call it from a `spawn` without
+/// pulling the whole state in.
+pub async fn fetch_latest(
+    net: &oneclient_net::RequestClient,
+    client: RustClientId,
+) -> LauncherResult<Option<Release>> {
+    if !CLIENTS
+        .iter()
+        .find(|entry| entry.id == client)
+        .is_some_and(|entry| entry.installable())
+    {
+        return Ok(None);
+    }
+    let platform = supported_platform().ok_or(LauncherError::UnsupportedRustClientPlatform)?;
+
+    let mut request = HttpRequest::from(github_request(POMME_RELEASES)?);
+    // A rate-limited API should fail fast instead of stalling the page
+    request.options.max_retries = 0;
+
+    let response = net.send(request).await?;
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    if !status.is_success() {
+        return Err(LauncherError::RustClientReleaseFetch {
+            status: status.as_u16(),
+        });
+    }
+
+    let releases: Vec<Release> = serde_json::from_slice(&bytes).map_err(|err| {
+        LauncherError::RustClientReleaseParse {
+            reason: err.to_string(),
+        }
+    })?;
+
+    Ok(latest_stable(&releases)
+        .filter(|release| installable_asset(client, release, platform).is_some())
+        .cloned())
+}
+
+/// What the page shows for one project on this machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SupportedState {
+    /// Distributable only from the project's own site, so it can be linked to
+    /// but never downloaded here.
+    LinkOnly,
+    /// The project builds for other platforms, but not this one.
+    NotSupported,
+    /// A verified build is on disk; `latest` says whether an update exists.
+    Installed {
+        tag: String,
+        path: PathBuf,
+        latest: Option<String>,
+    },
+    /// A build is published and can be installed.
+    Available { tag: String, size: String },
+}
+
+/// Resolves a project's state for this machine. Local facts are read first so
+/// an offline launcher still reports what is already installed instead of
+/// failing the whole card.
+pub async fn status(
+    net: &oneclient_net::RequestClient,
+    client: RustClientId,
+) -> LauncherResult<SupportedState> {
+    let Some(platform) = supported_platform() else {
+        return Ok(SupportedState::NotSupported);
+    };
+
+    let entry = CLIENTS
+        .iter()
+        .find(|entry| entry.id == client)
+        .ok_or(LauncherError::NoRustClientRelease)?;
+    if !entry.installable() {
+        return Ok(SupportedState::LinkOnly);
+    }
+    if asset_name(client, platform).is_none() {
+        return Ok(SupportedState::NotSupported);
+    }
+
+    let installed = installed(client, platform).await;
+    let latest = fetch_latest(net, client)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|release| {
+            let asset = installable_asset(client, &release, platform)?;
+            Some((version_label(&release.tag_name), human_size(asset.size)))
+        });
+
+    Ok(match (installed, latest) {
+        (Some(installed), Some((latest_tag, _))) => SupportedState::Installed {
+            latest: (installed.tag != latest_tag).then_some(latest_tag),
+            tag: version_label(&installed.tag),
+            path: installed.path,
+        },
+        (Some(installed), None) => SupportedState::Installed {
+            latest: None,
+            tag: version_label(&installed.tag),
+            path: installed.path,
+        },
+        (None, Some((tag, size))) => SupportedState::Available { tag, size },
+        (None, None) => return Err(LauncherError::NoRustClientRelease),
+    })
+}
+
+/// `client-v0.2.13+26.3` reads as `0.2.13` in the UI; the prefix and the
+/// Minecraft version are already implied by the card.
+#[must_use]
+pub fn version_label(tag: &str) -> String {
+    let tag = tag.strip_prefix("client-").unwrap_or(tag);
+    let tag = tag.strip_prefix('v').unwrap_or(tag);
+    tag.split('+').next().unwrap_or(tag).to_string()
+}
+
+/// Sizes are shown to the user, so round to something readable instead of
+/// printing a byte count nothing can be judged against.
+#[must_use]
+pub fn human_size(bytes: u64) -> String {
+    const MB: f64 = 1024.0 * 1024.0;
+    let mb = bytes as f64 / MB;
+    if mb >= 1.0 {
+        format!("{mb:.0} MB")
+    } else {
+        format!("{:.0} KB", bytes as f64 / 1024.0)
+    }
+}
+
+/// Downloads, verifies and unpacks a client build.
+///
+/// The checksum comes from the same release and the archive is only unpacked
+/// once it matches, so a corrupted or tampered download never ends up on disk
+/// as a runnable binary.
+pub async fn install(
+    net: &oneclient_net::RequestClient,
+    events: &oneclient_events::EventBus,
+    client: RustClientId,
+) -> LauncherResult<InstalledClient> {
+    let platform = supported_platform().ok_or(LauncherError::UnsupportedRustClientPlatform)?;
+    let release = fetch_latest(net, client)
+        .await?
+        .ok_or(LauncherError::NoRustClientRelease)?;
+
+    let asset =
+        installable_asset(client, &release, platform).ok_or(LauncherError::NoRustClientRelease)?;
+    let sums_asset = release
+        .asset(SUMS_FILE)
+        .ok_or(LauncherError::NoRustClientRelease)?;
+
+    let sums = fetch_text(net, &sums_asset.browser_download_url).await?;
+    let checksum = checksum_for(&sums, &asset.name)
+        .ok_or(LauncherError::RustClientChecksumMissing)?;
+
+    let dir = install_dir(client)?;
+    polyio::create_dir_all(&dir).await?;
+
+    let staging = dir.join("download.zip");
+    net.download_file(
+        HttpRequest::from(github_request(&download_url(&release.tag_name, &asset.name))?),
+        &staging,
+        ResponseOptions {
+            notify: Some(ResponseNotifyOptions::standalone(format!(
+                "Downloading {}",
+                asset.name
+            ))),
+        },
+        events,
+    )
+    .await?;
+
+    let actual = polyio::sha256_file(&staging).await?;
+    if !checksum.matches(&actual) {
+        let _ = polyio::remove_file(&staging).await;
+        return Err(LauncherError::RustClientChecksumMismatch);
+    }
+
+    polyio::extract_zip(&staging, &dir).await?;
+    let _ = polyio::remove_file(&staging).await;
+
+    let exe = dir.join(executable_name(platform));
+    if !exe.is_file() {
+        return Err(LauncherError::RustClientArchiveLayout {
+            expected: executable_name(platform).to_string(),
+        });
+    }
+
+    polyio::write_json_atomic(
+        &dir.join(INSTALL_FILE),
+        &InstalledMarker {
+            tag: release.tag_name.clone(),
+        },
+    )
+    .await?;
+
+    Ok(InstalledClient {
+        client,
+        path: exe,
+        tag: release.tag_name,
+    })
+}
+
+async fn fetch_text(net: &oneclient_net::RequestClient, url: &str) -> LauncherResult<String> {
+    let response = net.send(HttpRequest::from(github_request(url)?)).await?;
+    let status = response.status();
+    let bytes = response.bytes().await?;
+    if !status.is_success() {
+        return Err(LauncherError::RustClientReleaseFetch {
+            status: status.as_u16(),
+        });
+    }
+    Ok(String::from_utf8_lossy(&bytes).to_string())
+}
+
+/// GitHub rejects anonymous requests that do not identify a client.
+fn github_request(url: &str) -> LauncherResult<reqwest::Request> {
+    let mut request = reqwest::Request::new(reqwest::Method::GET, url.parse()?);
+    request.headers_mut().insert(
+        reqwest::header::USER_AGENT,
+        reqwest::header::HeaderValue::from_static("OneClient"),
+    );
+    request.headers_mut().insert(
+        reqwest::header::ACCEPT,
+        reqwest::header::HeaderValue::from_static("application/vnd.github+json"),
+    );
+    Ok(request)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn release(tag: &str, published: &str, assets: &[(&str, &str)]) -> Release {
+        Release {
+            tag_name: tag.to_string(),
+            published_at: Some(published.to_string()),
+            assets: assets
+                .iter()
+                .map(|(name, _)| ReleaseAsset {
+                    name: (*name).to_string(),
+                    browser_download_url: format!("https://example.invalid/{name}"),
+                    size: 1,
+                })
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn only_stable_tagged_releases_with_checksums_count() {
+        let nightly = release("nightly", "2026-12-04T00:00:00Z", &[(SUMS_FILE, "")]);
+        let stable = release(
+            "client-v0.2.13+26.3",
+            "2026-11-29T00:00:00Z",
+            &[(SUMS_FILE, ""), ("pomme-client-windows-x64.zip", "")],
+        );
+        let no_sums = release("client-v0.2.12+26.2", "2026-11-17T00:00:00Z", &[]);
+
+        assert!(!is_stable_release(&nightly));
+        assert!(is_stable_release(&stable));
+        assert!(!is_stable_release(&no_sums));
+        assert_eq!(
+            latest_stable(&[nightly, stable, no_sums]).unwrap().tag_name,
+            "client-v0.2.13+26.3"
+        );
+    }
+
+    #[test]
+    fn the_newest_release_wins_even_if_the_api_reorders_it() {
+        let old = release("client-v0.2.12+26.2", "2026-11-17T00:00:00Z", &[(SUMS_FILE, "")]);
+        let new = release("client-v0.2.13+26.3", "2026-11-29T00:00:00Z", &[(SUMS_FILE, "")]);
+        assert_eq!(latest_stable(&[old, new]).unwrap().tag_name, "client-v0.2.13+26.3");
+    }
+
+    #[test]
+    fn checksums_are_matched_by_asset_name() {
+        let sums = "\
+aaaa  pomme-client-windows-x64.zip
+bbbb  pomme-client-linux-x64-gnu.AppImage
+cccc *pomme-client-linux-x64-gnu.zip
+";
+        assert_eq!(
+            checksum_for(sums, "pomme-client-windows-x64.zip").unwrap().hex,
+            "aaaa"
+        );
+        // `*` prefixed names, as sha256sum writes for binaries
+        assert_eq!(
+            checksum_for(sums, "pomme-client-linux-x64-gnu.zip").unwrap().hex,
+            "cccc"
+        );
+        assert!(checksum_for(sums, "not-listed.zip").is_none());
+    }
+
+    #[test]
+    fn horizon_is_never_offered_as_a_download() {
+        let horizon = CLIENTS.iter().find(|c| c.id == RustClientId::Horizon).unwrap();
+        assert!(!horizon.installable());
+        assert!(asset_name(RustClientId::Horizon, Platform::WindowsX64).is_none());
+        let pomme = CLIENTS.iter().find(|c| c.id == RustClientId::Pomme).unwrap();
+        assert!(pomme.installable());
+    }
+
+    #[test]
+    fn every_client_has_a_way_to_be_reached() {
+        for client in CLIENTS {
+            assert!(!client.homepage.is_empty(), "{} needs a homepage", client.name);
+            assert!(
+                client.license.starts_with("GPL") || client.license.starts_with("LGPL"),
+                "{} has an unexpected license, check redistribution", client.name
+            );
+        }
+    }
+
+    #[test]
+    fn malformed_checksum_lines_are_refused() {
+        let asset = "pomme-client-windows-x64.zip";
+        assert!(checksum_for(&format!("n/a  {asset}"), asset).is_none());
+        assert!(checksum_for(&format!("abc  {asset}"), asset).is_none());
+    }
+
+    #[test]
+    fn tags_read_as_plain_versions() {
+        assert_eq!(version_label("client-v0.2.13+26.3"), "0.2.13");
+        assert_eq!(version_label("nightly"), "nightly");
+    }
+
+    #[test]
+    fn sizes_round_to_megabytes() {
+        assert_eq!(human_size(32_050_277), "31 MB");
+        assert_eq!(human_size(1024), "1 KB");
+    }
+
+    #[test]
+    fn download_url_keeps_the_tag_and_asset_intact() {
+        assert_eq!(
+            download_url("client-v0.2.13+26.3", "pomme-client-windows-x64.zip"),
+            concat!(
+                "https://github.com/PommeMC/Client/releases/download/",
+                "client-v0.2.13+26.3/pomme-client-windows-x64.zip"
+            )
+        );
+    }
+}

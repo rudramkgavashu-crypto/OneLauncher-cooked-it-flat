@@ -1,0 +1,398 @@
+use freya::prelude::*;
+use oneclient_core::rust_clients::{
+    self, RustClient, RustClientId, SupportedState, supported_platform,
+};
+
+use super::{section_header, settings_page};
+use crate::components::{Button, Icon, IconType};
+use crate::hooks::{use_dispatch, use_link_confirm};
+use crate::i18n::{t, tf};
+use crate::launcher;
+use crate::layout::SearchItem;
+use crate::platform;
+use crate::theme::{colors, rounded, text_size};
+use crate::Route;
+
+/// Both the release lookup and the on-disk check happen off the UI thread, so
+/// the page renders a placeholder first instead of blocking on the network.
+#[derive(Clone, PartialEq)]
+enum Lookup {
+    Loading,
+    Ready(SupportedState),
+    Failed(String),
+}
+
+impl Lookup {
+    fn ready(&self) -> Option<&SupportedState> {
+        match self {
+            Lookup::Ready(state) => Some(state),
+            _ => None,
+        }
+    }
+}
+
+#[derive(PartialEq)]
+pub struct SettingsRustClients;
+
+impl Component for SettingsRustClients {
+    fn render(&self) -> impl IntoElement {
+        let dispatch = use_dispatch();
+        let pending_link = use_link_confirm();
+
+        let lookups = use_state(Vec::<(RustClientId, Lookup)>::new);
+        let busy = use_state(|| None::<RustClientId>);
+
+        // Re-running the lookup is also the recovery path for a failed one, so
+        // it is a plain closure the button below can call again.
+        let refresh = {
+            let mut lookups = lookups;
+            move || {
+                lookups.set(
+                    rust_clients::CLIENTS
+                        .iter()
+                        .map(|client| (client.id, Lookup::Loading))
+                        .collect(),
+                );
+                let mut lookups = lookups;
+                spawn(async move {
+                    let mut next = Vec::new();
+                    for client in rust_clients::CLIENTS {
+                        next.push((client.id, load(client.id).await));
+                    }
+                    lookups.set(next);
+                });
+            }
+        };
+
+        // `use_side_effect` runs on every render, so the first pass is the only
+        // one that starts the lookup; the refresh button covers the rest.
+        {
+            let mut first = use_state(|| true);
+            let refresh = refresh.clone();
+            use_side_effect(move || {
+                if *first.peek() {
+                    first.set(false);
+                    refresh();
+                }
+            });
+        }
+
+        let refresh_again = refresh;
+        let refresh_button = Button::new()
+            .secondary()
+            .on_press(move |_| refresh_again())
+            .child(Icon::new(IconType::RefreshCcw02).size(14.))
+            .text(t("oneclient.settings.rust_clients.refresh"));
+
+        if supported_platform().is_none() {
+            return settings_page()
+                .child(section_header(t("oneclient.settings.rust_clients.section")))
+                .child(unsupported_notice())
+                .into_element();
+        }
+
+        let mut page = settings_page()
+            .child(section_header(t("oneclient.settings.rust_clients.section")))
+            .child(
+                label()
+                    .text(t("oneclient.settings.rust_clients.intro"))
+                    .font_size(text_size(12.))
+                    .max_lines(3)
+                    .color(colors::fg_secondary()),
+            );
+
+        for client in rust_clients::CLIENTS {
+            let snapshot = lookups.read();
+            let lookup = snapshot
+                .iter()
+                .find(|(id, _)| *id == client.id)
+                .map(|(_, lookup)| lookup.clone())
+                .unwrap_or(Lookup::Loading);
+            drop(snapshot);
+
+            page = page.child(client_card(
+                client,
+                &lookup,
+                busy,
+                dispatch.clone(),
+                pending_link,
+            ));
+        }
+
+        page.child(
+            rect()
+                .horizontal()
+                .width(Size::fill())
+                .padding(Gaps::new(16., 0., 0., 0.))
+                .child(refresh_button),
+        )
+        .into_element()
+    }
+}
+
+async fn load(client: RustClientId) -> Lookup {
+    let Ok(state) = launcher::state() else {
+        return Lookup::Failed(t("oneclient.common.unknown_error"));
+    };
+    match rust_clients::status(&state.services.requester, client).await {
+        Ok(state) => Lookup::Ready(state),
+        Err(err) => Lookup::Failed(err.to_string()),
+    }
+}
+
+fn unsupported_notice() -> impl IntoElement {
+    rect()
+        .vertical()
+        .width(Size::fill())
+        .spacing(4.)
+        .padding(Gaps::new_all(16.))
+        .corner_radius(rounded(12.))
+        .background(colors::page_elevated())
+        .child(
+            label()
+                .text(t("oneclient.settings.rust_clients.unsupported.title"))
+                .font_size(text_size(14.))
+                .color(colors::fg_primary()),
+        )
+        .child(
+            label()
+                .text(t("oneclient.settings.rust_clients.unsupported.body"))
+                .font_size(text_size(12.))
+                .color(colors::fg_secondary()),
+        )
+}
+
+fn status_text(lookup: &Lookup) -> String {
+    match lookup {
+        Lookup::Loading => t("oneclient.settings.rust_clients.status.loading").to_string(),
+        Lookup::Failed(_) => t("oneclient.settings.rust_clients.status.failed").to_string(),
+        Lookup::Ready(SupportedState::LinkOnly) => {
+            t("oneclient.settings.rust_clients.status.link_only").to_string()
+        }
+        Lookup::Ready(SupportedState::NotSupported) => {
+            t("oneclient.settings.rust_clients.status.not_supported").to_string()
+        }
+        Lookup::Ready(SupportedState::Installed { latest: None, .. }) => {
+            t("oneclient.settings.rust_clients.status.installed").to_string()
+        }
+        Lookup::Ready(SupportedState::Installed { latest: Some(version), .. }) => {
+            tf("oneclient.settings.rust_clients.status.outdated", &[version])
+        }
+        Lookup::Ready(SupportedState::Available { tag, size }) => {
+            tf(
+                "oneclient.settings.rust_clients.status.available",
+                &[tag, size],
+            )
+        }
+    }
+}
+
+/// One project, one card: what it is and the single action that makes sense for
+/// it. Installable projects get a download button, the rest a link out — never
+/// a download the launcher could not verify.
+fn client_card(
+    client: &'static RustClient,
+    lookup: &Lookup,
+    busy: State<Option<RustClientId>>,
+    dispatch: crate::Actions,
+    pending_link: State<Option<String>>,
+) -> impl IntoElement {
+    let description = match client.id {
+        RustClientId::Pomme => t("oneclient.settings.rust_clients.pomme.description"),
+        RustClientId::Horizon => t("oneclient.settings.rust_clients.horizon.description"),
+    };
+    // The platform was checked before the page rendered any card
+    let installed_path = match lookup.ready() {
+        Some(SupportedState::Installed { path, .. }) => Some(path.clone()),
+        _ => None,
+    };
+    let installed = installed_path.is_some();
+    // An install that is already current only needs reinstalling if it breaks,
+    // so the button stops advertising an update that is not there
+    let outdated = matches!(
+        lookup.ready(),
+        Some(SupportedState::Installed { latest: Some(_), .. })
+    );
+
+    let action: Element = if client.installable() {
+        let installing = *busy.read() == Some(client.id);
+        let label = if installing {
+            t("oneclient.settings.rust_clients.action.installing")
+        } else if outdated {
+            t("oneclient.settings.rust_clients.action.update")
+        } else {
+            t("oneclient.settings.rust_clients.action.install")
+        };
+
+        let loading = matches!(lookup, Lookup::Loading);
+        let mut busy = busy;
+        let mut dispatch = dispatch;
+        let id = client.id;
+        let start = move |_| {
+            if *busy.peek() == Some(id) {
+                return;
+            }
+            busy.set(Some(id));
+            let dispatch = dispatch.clone();
+            spawn(async move {
+                let result = match launcher::state() {
+                    Ok(state) => {
+                        rust_clients::install(&state.services.requester, &state.services.events, id)
+                            .await
+                    }
+                    Err(err) => Err(err),
+                };
+                busy.set(None);
+                match result {
+                    Ok(installed) => dispatch
+                        .notify(t("oneclient.settings.rust_clients.installed.title"))
+                        .body(tf(
+                            "oneclient.settings.rust_clients.installed.body",
+                            &[&rust_clients::version_label(&installed.tag)],
+                        ))
+                        .info()
+                        .icon(IconType::CheckCircle)
+                        .toast_only()
+                        .send(),
+                    Err(err) => dispatch
+                        .notify(t("oneclient.settings.rust_clients.failed.title"))
+                        .body(err.to_string())
+                        .error()
+                        .toast_only()
+                        .send(),
+                }
+            });
+        };
+
+        Button::new()
+            .primary()
+            .disabled(installing || loading || (installed && !outdated))
+            .on_press(start)
+            .child(Icon::new(if installing {
+                IconType::Loading02
+            } else {
+                IconType::Download01
+            })
+            .size(14.))
+            .text(label)
+            .into_element()
+    } else {
+        // Every outbound link goes through the confirmation overlay, so nothing
+        // is opened silently from a settings page.
+        let url = client.homepage.to_string();
+        let mut pending_link = pending_link;
+        Button::new()
+            .secondary()
+            .on_press(move |_| pending_link.set(Some(url.clone())))
+            .child(Icon::new(IconType::LinkExternal01).size(14.))
+            .text(t("oneclient.settings.rust_clients.action.open_site"))
+            .into_element()
+    };
+
+    let meta = [client.license, client.target].join("  ·  ");
+
+    let card = rect()
+        .vertical()
+        .width(Size::fill())
+        .spacing(8.)
+        .padding(Gaps::new_all(16.))
+        .corner_radius(rounded(12.))
+        .background(colors::page_elevated())
+        .child(
+            rect()
+                .horizontal()
+                .width(Size::fill())
+                .cross_align(Alignment::Center)
+                .spacing(12.)
+                .child(
+                    rect()
+                        .vertical()
+                        .width(Size::flex(1.0))
+                        .spacing(3.)
+                        .child(
+                            rect()
+                                .horizontal()
+                                .cross_align(Alignment::Center)
+                                .spacing(8.)
+                                .child(
+                                    label()
+                                        .text(client.name)
+                                        .font_size(text_size(15.))
+                                        .font_weight(FontWeight::SEMI_BOLD)
+                                        .color(colors::fg_primary()),
+                                )
+                                .child(badge(status_text(lookup), lookup)),
+                        )
+                        .child(
+                            label()
+                                .text(description)
+                                .font_size(text_size(12.))
+                                .max_lines(3)
+                                .color(colors::fg_secondary()),
+                        )
+                        .child(
+                            label()
+                                .text(meta)
+                                .font_size(text_size(11.))
+                                .color(colors::fg_secondary()),
+                        ),
+                )
+                .child(action),
+        );
+
+    match installed_path {
+        Some(path) => card
+            .child(
+                Button::new()
+                    .ghost()
+                    .small()
+                    .on_press(move |_| platform::reveal_file(path.clone()))
+                    .child(Icon::new(IconType::Folder).size(13.))
+                    .text(t("oneclient.settings.rust_clients.action.show_folder")),
+            )
+            .into_element(),
+        None => card.into_element(),
+    }
+}
+
+/// Tinted by meaning, so the one actionable card stands out from the links
+fn badge(status: String, lookup: &Lookup) -> impl IntoElement {
+    let accent = match lookup {
+        Lookup::Failed(_) => Some(colors::danger()),
+        Lookup::Ready(SupportedState::Installed { .. }) => Some(colors::success()),
+        Lookup::Ready(SupportedState::Available { .. }) => Some(colors::brand()),
+        _ => None,
+    };
+
+    rect()
+        .horizontal()
+        .cross_align(Alignment::Center)
+        .spacing(6.)
+        .padding(Gaps::new_symmetric(2., 8.))
+        .corner_radius(rounded(20.))
+        .background(colors::ghost_overlay())
+        .child(
+            rect()
+                .width(Size::px(5.))
+                .height(Size::px(5.))
+                .corner_radius(rounded(3.))
+                .background(accent.unwrap_or_else(colors::fg_secondary)),
+        )
+        .child(
+            label()
+                .text(status)
+                .font_size(text_size(11.))
+                .color(colors::fg_secondary()),
+        )
+}
+
+inventory::submit! {
+    SearchItem {
+        id: "rust_clients.overview",
+        icon: IconType::Rocket02,
+        title: "oneclient.settings.rust_clients.search.title",
+        description: "oneclient.settings.rust_clients.search.description",
+        keywords: &["rust", "pomme", "horizon", "native", "minecraft rust edition"],
+        route: Route::SettingsRustClients {},
+    }
+}
