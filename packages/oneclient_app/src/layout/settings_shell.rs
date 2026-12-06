@@ -1,5 +1,6 @@
 use std::borrow::Cow;
 use std::cell::RefCell;
+use std::sync::OnceLock;
 
 use freya::animation::*;
 use freya::prelude::*;
@@ -478,7 +479,7 @@ fn sidebar(active: SettingsTab, changelog_unread: bool) -> impl IntoElement {
         .child(SidebarInfo::new())
 }
 
-#[derive(PartialEq)]
+#[derive(PartialEq, Clone)]
 struct SidebarInfo {
     kernel_version: String,
     ram_mb: u64,
@@ -486,7 +487,19 @@ struct SidebarInfo {
 }
 
 impl SidebarInfo {
+    /// Gathers the machine facts once.
+    ///
+    /// `System::new_with_specifics` enumerates every CPU and reads memory
+    /// tables; this used to run on every render of every settings page, i.e.
+    /// again and again while the user typed or scrolled. None of these values
+    /// change while the launcher is open except total RAM, which needs a
+    /// reboot to change anyway.
     pub fn new() -> Self {
+        static INFO: OnceLock<SidebarInfo> = OnceLock::new();
+        INFO.get_or_init(Self::gather).clone()
+    }
+
+    fn gather() -> Self {
         let system = System::new_with_specifics(
             RefreshKind::nothing()
                 .with_memory(MemoryRefreshKind::nothing().with_ram())
