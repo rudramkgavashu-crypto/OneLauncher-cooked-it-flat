@@ -267,7 +267,10 @@ pub async fn fetch_latest(
 
     let response = net.send(request).await?;
     let status = response.status();
-    let bytes = response.bytes().await?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(oneclient_net::RequestError::from)?;
     if !status.is_success() {
         return Err(LauncherError::RustClientReleaseFetch {
             status: status.as_u16(),
@@ -449,7 +452,10 @@ pub async fn install(
 async fn fetch_text(net: &oneclient_net::RequestClient, url: &str) -> LauncherResult<String> {
     let response = net.send(HttpRequest::from(github_request(url)?)).await?;
     let status = response.status();
-    let bytes = response.bytes().await?;
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(oneclient_net::RequestError::from)?;
     if !status.is_success() {
         return Err(LauncherError::RustClientReleaseFetch {
             status: status.as_u16(),
