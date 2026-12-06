@@ -333,6 +333,13 @@ pub fn use_chat_self_status() -> oneclient_polyplus::PlayerStatus {
     use_radio(AppChannel::Chat).read().chat.self_status
 }
 
+pub fn use_rust_client_download() -> Option<crate::state::RustClientDownload> {
+    use_radio(AppChannel::RustClientDownload)
+        .read()
+        .rust_client_download
+        .clone()
+}
+
 pub fn use_storage_scan_progress() -> Option<StorageScanProgress> {
     use_radio(AppChannel::StorageScan)
         .read()

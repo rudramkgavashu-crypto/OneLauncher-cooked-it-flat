@@ -75,6 +75,11 @@ const POMME_RELEASES: &str = "https://api.github.com/repos/PommeMC/Client/releas
 const POMME_DOWNLOAD_ROOT: &str = "https://github.com/PommeMC/Client/releases/download";
 const SUMS_FILE: &str = "sha256sums.txt";
 
+/// Progress id for the install download, so the UI can show a bar for it the
+/// way it does for the storage scan
+pub const DOWNLOAD_PROGRESS: uuid::Uuid =
+    uuid::Uuid::from_u128(0x5255_5354_434C_4E54_0000_0000_0000_0001);
+
 impl RustClient {
     #[must_use]
     pub fn hosting(self) -> Hosting {
@@ -409,10 +414,10 @@ pub async fn install(
         HttpRequest::from(github_request(&download_url(&release.tag_name, &asset.name))?),
         &staging,
         ResponseOptions {
-            notify: Some(ResponseNotifyOptions::standalone(format!(
-                "Downloading {}",
-                asset.name
-            ))),
+            notify: Some(
+                ResponseNotifyOptions::standalone(format!("Downloading {}", asset.name))
+                    .with_id(DOWNLOAD_PROGRESS),
+            ),
         },
         events,
     )

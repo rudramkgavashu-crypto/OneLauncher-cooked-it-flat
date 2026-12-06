@@ -5,7 +5,7 @@ use oneclient_core::rust_clients::{
 
 use super::{section_header, settings_page};
 use crate::components::{Button, Icon, IconType};
-use crate::hooks::{use_dispatch, use_link_confirm};
+use crate::hooks::{use_dispatch, use_link_confirm, use_rust_client_download};
 use crate::i18n::{t, tf};
 use crate::launcher;
 use crate::layout::SearchItem;
@@ -40,6 +40,7 @@ impl Component for SettingsRustClients {
         let pending_link = use_link_confirm();
 
         let lookups = use_state(Vec::<(RustClientId, Lookup)>::new);
+        let download = use_rust_client_download();
         let busy = use_state(|| None::<RustClientId>);
 
         // Re-running the lookup is also the recovery path for a failed one, so
@@ -111,10 +112,17 @@ impl Component for SettingsRustClients {
                 .unwrap_or(Lookup::Loading);
             drop(snapshot);
 
+            // Only the card being downloaded shows a bar
+            let progress = download
+                .as_ref()
+                .filter(|progress| progress.label.contains(client.name))
+                .map(|progress| (progress.current, progress.total));
+
             page = page.child(client_card(
                 client,
                 &lookup,
                 busy,
+                progress,
                 dispatch.clone(),
                 pending_link,
             ));
@@ -195,6 +203,7 @@ fn client_card(
     client: &'static RustClient,
     lookup: &Lookup,
     busy: State<Option<RustClientId>>,
+    progress: Option<(u64, u64)>,
     dispatch: crate::Actions,
     pending_link: State<Option<String>>,
 ) -> impl IntoElement {
@@ -342,7 +351,10 @@ fn client_card(
                                 .text(meta)
                                 .font_size(text_size(11.))
                                 .color(colors::fg_secondary()),
-                        ),
+                        )
+                        .maybe_child(progress.map(|(current, total)| {
+                            download_progress(current, total)
+                        })),
                 )
                 .child(action),
         );
@@ -360,6 +372,46 @@ fn client_card(
             .into_element(),
         None => card.into_element(),
     }
+}
+
+/// A bar plus the numbers, so a slow download is distinguishable from a stuck
+/// one. Sized like the storage scan's, which is the launcher's usual progress
+/// treatment.
+fn download_progress(current: u64, total: u64) -> impl IntoElement {
+    let fraction = if total == 0 {
+        0.0
+    } else {
+        current as f32 / total as f32
+    };
+
+    rect()
+        .vertical()
+        .width(Size::fill())
+        .spacing(4.)
+        .padding(Gaps::new(4., 0., 0., 0.))
+        .child(
+            rect()
+                .width(Size::fill())
+                .height(Size::px(4.))
+                .corner_radius(rounded(2.))
+                .background(colors::component_bg())
+                .child(
+                    rect()
+                        .width(Size::percent(fraction.clamp(0.0, 1.0) * 100.))
+                        .height(Size::fill())
+                        .corner_radius(rounded(2.))
+                        .background(colors::brand()),
+                ),
+        )
+        .child(
+            label()
+                .text(tf(
+                    "oneclient.settings.rust_clients.downloading",
+                    &[&rust_clients::human_size(current), &rust_clients::human_size(total)],
+                ))
+                .font_size(text_size(11.))
+                .color(colors::fg_secondary()),
+        )
 }
 
 /// Tinted by meaning, so the one actionable card stands out from the links
