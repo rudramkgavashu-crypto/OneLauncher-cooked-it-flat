@@ -387,16 +387,46 @@ fn client_card(
         );
 
     match installed_path {
-        Some(path) => card
-            .child(
-                Button::new()
-                    .ghost()
-                    .small()
-                    .on_press(move |_| platform::reveal_file(path.clone()))
-                    .child(Icon::new(IconType::Folder).size(13.))
-                    .text(t("oneclient.settings.rust_clients.action.show_folder")),
+        Some(path) => {
+            let to_launch = path.clone();
+            let to_reveal = path;
+            let mut dispatch = dispatch_for_play;
+            let name = client.name;
+            let play = move |_| {
+                if let Err(err) = platform::launch_executable(to_launch.clone()) {
+                    tracing::warn!(%err, "could not start {name}");
+                    dispatch
+                        .notify(t("oneclient.settings.rust_clients.launch_failed.title"))
+                        .body(format!("{name}: {err}"))
+                        .error()
+                        .toast_only()
+                        .send();
+                }
+            };
+
+            card.child(
+                rect()
+                    .horizontal()
+                    .spacing(8.)
+                    .child(
+                        Button::new()
+                            .primary()
+                            .small()
+                            .on_press(play)
+                            .child(Icon::new(IconType::Play).size(13.))
+                            .text(t("oneclient.settings.rust_clients.action.play")),
+                    )
+                    .child(
+                        Button::new()
+                            .ghost()
+                            .small()
+                            .on_press(move |_| platform::reveal_file(to_reveal.clone()))
+                            .child(Icon::new(IconType::Folder).size(13.))
+                            .text(t("oneclient.settings.rust_clients.action.show_folder")),
+                    ),
             )
-            .into_element(),
+            .into_element()
+        }
         None => card.into_element(),
     }
 }

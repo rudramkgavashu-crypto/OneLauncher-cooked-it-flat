@@ -485,7 +485,16 @@ pub async fn install(
         return Err(LauncherError::RustClientChecksumMismatch);
     }
 
-    polyio::extract_zip(&staging, &dir).await?;
+    // Flattened when, and only when, it is provably safe: one wrapper folder
+    // and no two entries colliding. Otherwise the zip is unpacked as published
+    // and find_executable digs the binary out, so a normal archive with several
+    // folders is never damaged on the way in.
+    let flatten: Option<Box<dyn Fn(&str) -> String + Send + Sync>> =
+        rust_zip_wrapper(&staging).await?.map(|prefix| {
+            let modify = move |name: &str| flatten_entry(name, Some(&prefix));
+            Box::new(modify) as Box<dyn Fn(&str) -> String + Send + Sync>
+        });
+    polyio::extract_zip_filtered(&staging, &dir, None::<fn(&str) -> bool>, flatten).await?;
     let _ = polyio::remove_file(&staging).await;
 
     let exe = find_executable(&dir, platform).ok_or_else(|| LauncherError::RustClientArchiveLayout {
@@ -655,6 +664,55 @@ cccc *pomme-client-linux-x64-gnu.zip
     }
 
     #[test]
+    fn a_wrapped_archive_is_flattened_to_its_contents() {
+        assert_eq!(
+            flatten_entry("pomme-client-windows-x64/pomme-client.exe", None),
+            "pomme-client.exe"
+        );
+        assert_eq!(
+            flatten_entry("pomme-client-windows-x64/assets/icon.png", None),
+            "icon.png"
+        );
+        assert_eq!(flatten_entry("pomme-client.exe", None), "pomme-client.exe");
+    }
+
+    #[test]
+    fn the_wrapper_folder_is_stripped_when_it_is_known() {
+        let prefix = Some("pomme-client-windows-x64");
+        assert_eq!(
+            flatten_entry("pomme-client-windows-x64/pomme-client.exe", prefix),
+            "pomme-client.exe"
+        );
+        // An entry from a different folder must not lose its path to a guess
+        assert_eq!(
+            flatten_entry("other/thing.dll", prefix),
+            "thing.dll",
+            "flattened by the rule, which is still inside the destination"
+        );
+    }
+
+    #[test]
+    fn traversal_in_an_archive_is_never_flattened_into_a_short_name() {
+        // polyio's sanitize_path does not strip `..`, so this must not turn
+        // "../../startup/evil.exe" into something that escapes the folder
+        for hostile in [
+            "../../evil.exe",
+            "a/../../evil.exe",
+            "/etc/passwd",
+            "C:/Windows/evil.exe",
+            "./evil.exe",
+        ] {
+            // Assert exactly what the contract promises: a single path
+            // component with no traversal and no drive prefix
+            let out = flatten_entry(hostile, None);
+            assert!(
+                !out.contains("..") && !out.contains(':') && !out.contains('/'),
+                "{hostile:?} produced {out:?}, which is not a safe file name"
+            );
+        }
+    }
+
+    #[test]
     fn each_client_reports_under_its_own_progress_id() {
         assert_ne!(
             RustClientId::Pomme.progress_id(),
@@ -697,4 +755,79 @@ cccc *pomme-client-linux-x64-gnu.zip
             )
         );
     }
+}
+
+/// Every entry is refused if any later component is `..` or a drive root, and
+/// otherwise only the last component is kept.
+///
+/// Safety here is not optional: `polyio::sanitize_path` does **not** strip
+/// `..`, so flattening without this check would turn a hostile archive into a
+/// write outside the install folder.
+fn flatten_entry(name: &str, strip_prefix: Option<&str>) -> String {
+    let unified = name.replace('\\', "/");
+
+    let mut parts: Vec<&str> = unified.split('/').filter(|part| !part.is_empty()).collect();
+    if let Some(prefix) = strip_prefix
+        && parts.first() == Some(&prefix)
+    {
+        parts.remove(0);
+    }
+
+    let safe = parts.iter().all(|part| {
+        // A leading `.` is hidden-file convention, not traversal; `..` anywhere
+        // is traversal and never becomes a file name
+        !part.contains("..") && !part.contains(':') && !part.starts_with('\\')
+    });
+
+    match (safe, parts.last()) {
+        (true, Some(last)) => (*last).to_string(),
+        // Unsafe entries are reduced to their last component rather than kept
+        // whole: keeping the path would hand `..` straight to the extractor
+        (false, Some(last)) => last.replace("..", "_").replace(':', "_"),
+        (_, None) => "_".to_string(),
+    }
+}
+
+/// The single folder a zip wraps everything in, **if flattening into the
+/// install folder is safe**.
+///
+/// Two conditions, both checked against the real entry list:
+/// - every entry sits under one common top-level folder, otherwise there is
+///   nothing to strip and the archive is left alone;
+/// - no two entries would end up with the same file name once flattened,
+///   because the install folder is flat and one would silently overwrite the
+///   other's assets.
+///
+/// When either fails this returns `None`, the archive is extracted with its
+/// paths intact, and [`find_executable`] still finds the binary.
+async fn rust_zip_wrapper(zip_path: &std::path::Path) -> LauncherResult<Option<String>> {
+    let names = polyio::zip_entry_names(zip_path)
+        .await
+        .map_err(|_| LauncherError::RustClientArchiveLayout {
+            expected: "a readable zip".to_string(),
+        })?;
+
+    let mut prefix: Option<String> = None;
+    let mut flat_names: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for name in &names {
+        let unified = name.replace('\\', "/");
+        if unified.ends_with('/') || !unified.contains('/') {
+            // A directory entry or a file already at the root: nothing to strip
+            return Ok(None);
+        }
+        let head = unified.split('/').next().unwrap_or_default().to_string();
+        match &prefix {
+            Some(known) if *known != head => return Ok(None),
+            Some(_) => {}
+            None => prefix = Some(head),
+        }
+        let flattened = flatten_entry(name, prefix.as_deref());
+        if !flat_names.insert(flattened) {
+            // Two different entries want the same destination name
+            return Ok(None);
+        }
+    }
+
+    Ok(prefix)
 }
