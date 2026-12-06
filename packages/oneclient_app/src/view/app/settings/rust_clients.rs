@@ -262,6 +262,8 @@ fn client_card(
 
         let loading = matches!(lookup, Lookup::Loading);
         let mut busy = busy;
+        // The install handler consumes its copy; Play needs its own
+        let dispatch_for_play = dispatch.clone();
         let dispatch = dispatch;
         let id = client.id;
         let reload_after_install = reload.clone();
